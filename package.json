@@ -1,0 +1,82 @@
+{
+  "name": "moth-defender",
+  "productName": "Moth Defender",
+  "version": "1.0.0",
+  "description": "Moth Defender - next-gen antivirus for Windows",
+  "main": "src/main/main.js",
+  "author": "Moth Defender",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lk5t/moth-defender.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node scripts/test-engine.js",
+    "dist": "electron-builder --win --x64",
+    "release": "electron-builder --win --x64 --publish always"
+  },
+  "dependencies": {
+    "chokidar": "^3.6.0",
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.moth.defender",
+    "productName": "Moth Defender",
+    "copyright": "Copyright (c) Moth Defender",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "build/tray.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "definitions",
+        "to": "definitions"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "requestedExecutionLevel": "asInvoker",
+      "artifactName": "MothDefender-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Moth Defender",
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "lk5t",
+        "repo": "moth-defender",
+        "releaseType": "release"
+      }
+    ],
+    "asarUnpack": [
+      "src/engine/**"
+    ]
+  }
+}

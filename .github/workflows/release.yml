@@ -1,0 +1,58 @@
+name: Build & Release
+
+# Every push to main builds the Windows installer and publishes it as a new GitHub Release.
+# The installed app's auto-updater watches these releases (latest.yml) and updates itself.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'definitions/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+
+  release:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+
+      - name: Set version (major.minor from package.json, patch = run number)
+        shell: bash
+        run: |
+          BASE=$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')")
+          VERSION="$BASE.${{ github.run_number }}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+
+      - name: Build installer and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --x64 --publish always
+
+      - name: Write release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NOTES=$(git log -1 --pretty=format:'%s%n%n%b')
+          gh release edit "v$VERSION" --title "Moth Defender $VERSION" --notes "$NOTES
+
+          **Download:** \`MothDefender-Setup-$VERSION.exe\` below. Existing installs update automatically." || true

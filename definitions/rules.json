@@ -1,0 +1,1000 @@
+{
+  "rules": [
+    {
+      "name": "Ransom.Generic.Note",
+      "severity": "high",
+      "category": "ransomware",
+      "description": "Ransom note demanding payment for encrypted files",
+      "strings": {
+        "a": {
+          "regex": "(all )?your (important |personal )?files (have been|are|were) (encrypted|locked)",
+          "nocase": true
+        },
+        "b": {
+          "text": "bitcoin",
+          "nocase": true
+        },
+        "c": {
+          "regex": "[a-z2-7]{56}\\.onion",
+          "nocase": true
+        },
+        "d": {
+          "regex": "decrypt(ion|or)? (tool|key|software|price)",
+          "nocase": true
+        },
+        "e": {
+          "text": "private key",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "a",
+          {
+            "atLeast": 2,
+            "of": [
+              "b",
+              "c",
+              "d",
+              "e"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "Ransom.Generic.RecoveryWipe",
+      "severity": "critical",
+      "category": "ransomware",
+      "targets": [
+        "pe",
+        "script",
+        "lnk"
+      ],
+      "description": "Destroys Windows backups and recovery options (ransomware pre-encryption step)",
+      "strings": {
+        "a": {
+          "regex": "vssadmin(\\.exe)?\\s+delete\\s+shadows",
+          "nocase": true
+        },
+        "a2": {
+          "text": "vssadmin delete shadows",
+          "nocase": true,
+          "wide": true
+        },
+        "b": {
+          "regex": "bcdedit[^\\n]{0,40}recoveryenabled\\s+no",
+          "nocase": true
+        },
+        "c": {
+          "regex": "wbadmin\\s+delete\\s+catalog",
+          "nocase": true
+        },
+        "d": {
+          "regex": "wmic\\s+shadowcopy\\s+delete",
+          "nocase": true
+        },
+        "e": {
+          "text": "bootstatuspolicy ignoreallfailures",
+          "nocase": true,
+          "wide": true
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          {
+            "any": [
+              "a",
+              "a2"
+            ]
+          },
+          "b",
+          "c",
+          "d",
+          "e"
+        ]
+      }
+    },
+    {
+      "name": "Ransom.Win32.WannaCry",
+      "severity": "critical",
+      "category": "ransomware",
+      "targets": [
+        "pe"
+      ],
+      "strings": {
+        "a": {
+          "text": "WanaCrypt0r",
+          "wide": true
+        },
+        "b": {
+          "text": "WANACRY!"
+        },
+        "c": {
+          "text": "tasksche.exe"
+        },
+        "d": {
+          "text": "msg/m_english.wnry"
+        },
+        "e": {
+          "text": "icacls . /grant Everyone:F /T /C /Q"
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ]
+      },
+      "description": "WannaCry ransomware worm components"
+    },
+    {
+      "name": "Ransom.Win32.LockBit",
+      "severity": "critical",
+      "category": "ransomware",
+      "targets": [
+        "pe",
+        "any"
+      ],
+      "strings": {
+        "a": {
+          "text": "Restore-My-Files.txt",
+          "wide": true
+        },
+        "b": {
+          "text": ".lockbit",
+          "nocase": true,
+          "wide": true
+        },
+        "c": {
+          "regex": "LockBit\\s?(2\\.0|3\\.0|Black|Ransomware)",
+          "nocase": true
+        },
+        "d": {
+          "text": "lockbitapt",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "description": "LockBit ransomware artifacts"
+    },
+    {
+      "name": "Backdoor.MSIL.AsyncRAT",
+      "severity": "critical",
+      "category": "rat",
+      "targets": [
+        "pe"
+      ],
+      "strings": {
+        "a": {
+          "text": "AsyncRAT",
+          "wide": true
+        },
+        "b": {
+          "text": "AsyncClient",
+          "wide": true
+        },
+        "c": {
+          "text": "/c schtasks /create /f /sc onlogon /rl highest /tn",
+          "wide": true
+        },
+        "d": {
+          "text": "Anti_Analysis",
+          "wide": true
+        },
+        "e": {
+          "text": "Pastebin",
+          "wide": true
+        },
+        "f": {
+          "text": "masterKey can not be null or empty.",
+          "wide": true
+        }
+      },
+      "condition": {
+        "atLeast": 3,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ]
+      },
+      "description": "AsyncRAT remote access trojan"
+    },
+    {
+      "name": "Backdoor.Win32.Remcos",
+      "severity": "critical",
+      "category": "rat",
+      "targets": [
+        "pe"
+      ],
+      "strings": {
+        "a": {
+          "text": "Remcos",
+          "wide": true
+        },
+        "b": {
+          "text": "Breaking-Security.Net",
+          "nocase": true,
+          "wide": true
+        },
+        "c": {
+          "text": "remcos_",
+          "nocase": true
+        },
+        "d": {
+          "text": "[Following text has been copied to clipboard:]",
+          "wide": true
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "description": "Remcos remote access trojan"
+    },
+    {
+      "name": "Backdoor.MSIL.njRAT",
+      "severity": "critical",
+      "category": "rat",
+      "targets": [
+        "pe"
+      ],
+      "strings": {
+        "a": {
+          "text": "netsh firewall add allowedprogram",
+          "wide": true
+        },
+        "b": {
+          "text": "cmd.exe /c ping 0 -n 2 & del",
+          "wide": true
+        },
+        "c": {
+          "text": "[endof]",
+          "wide": true
+        },
+        "d": {
+          "text": "SEE_MASK_NOZONECHECKS",
+          "wide": true
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "description": "njRAT remote access trojan"
+    },
+    {
+      "name": "Backdoor.MSIL.Quasar",
+      "severity": "critical",
+      "category": "rat",
+      "targets": [
+        "pe"
+      ],
+      "strings": {
+        "a": {
+          "text": "Quasar.Client",
+          "wide": true
+        },
+        "b": {
+          "text": "QuasarRAT",
+          "wide": true
+        },
+        "c": {
+          "text": "Quasar.Common"
+        },
+        "d": {
+          "text": "GetKeyloggerLogsDirectory"
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "description": "Quasar remote access trojan"
+    },
+    {
+      "name": "Backdoor.Win.ReflectiveBeacon",
+      "severity": "critical",
+      "category": "backdoor",
+      "targets": [
+        "pe",
+        "data"
+      ],
+      "description": "Cobalt Strike / reflective-loader style beacon implant",
+      "strings": {
+        "a": {
+          "text": "ReflectiveLoader"
+        },
+        "b": {
+          "text": "beacon.dll"
+        },
+        "c": {
+          "text": "beacon.x64.dll"
+        },
+        "d": {
+          "text": "%s as %s\\%s: %d"
+        },
+        "e": {
+          "text": "%02d/%02d/%02d %02d:%02d:%02d"
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ]
+      }
+    },
+    {
+      "name": "HackTool.Win.Mimikatz",
+      "severity": "high",
+      "category": "hacktool",
+      "targets": [
+        "pe",
+        "script"
+      ],
+      "strings": {
+        "a": {
+          "text": "sekurlsa::logonpasswords",
+          "nocase": true,
+          "wide": true
+        },
+        "b": {
+          "text": "gentilkiwi",
+          "nocase": true,
+          "wide": true
+        },
+        "c": {
+          "text": "mimikatz",
+          "nocase": true,
+          "wide": true
+        },
+        "d": {
+          "text": "lsadump::sam",
+          "nocase": true,
+          "wide": true
+        },
+        "e": {
+          "text": "Invoke-Mimikatz",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "atLeast": 2,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ]
+      },
+      "description": "Mimikatz credential-dumping tool"
+    },
+    {
+      "name": "Trojan.Stealer.Exfil",
+      "severity": "critical",
+      "category": "stealer",
+      "targets": [
+        "pe",
+        "script"
+      ],
+      "description": "Harvests browser credentials / wallets and exfiltrates them via a chat-app API",
+      "strings": {
+        "a": {
+          "text": "\\Login Data",
+          "nocase": true,
+          "wide": true
+        },
+        "b": {
+          "text": "encrypted_key",
+          "wide": true
+        },
+        "c": {
+          "text": "wallet.dat",
+          "nocase": true,
+          "wide": true
+        },
+        "d": {
+          "text": "\\Exodus\\",
+          "nocase": true,
+          "wide": true
+        },
+        "e": {
+          "text": "\\Network\\Cookies",
+          "nocase": true,
+          "wide": true
+        },
+        "f": {
+          "text": "discord",
+          "nocase": true,
+          "wide": true
+        },
+        "x1": {
+          "regex": "discord(app)?\\.com/api/webhooks/",
+          "nocase": true
+        },
+        "x1w": {
+          "text": "discord.com/api/webhooks/",
+          "wide": true
+        },
+        "x2": {
+          "text": "api.telegram.org/bot",
+          "nocase": true,
+          "wide": true
+        }
+      },
+      "condition": {
+        "all": [
+          {
+            "atLeast": 2,
+            "of": [
+              "a",
+              "b",
+              "c",
+              "d",
+              "e"
+            ]
+          },
+          {
+            "any": [
+              "x1",
+              "x1w",
+              "x2"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "Trojan.PowerShell.EncodedLauncher",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "script",
+        "lnk",
+        "office",
+        "pe"
+      ],
+      "strings": {
+        "p": {
+          "text": "powershell",
+          "nocase": true,
+          "wide": true
+        },
+        "e": {
+          "regex": "\\s-(e|en|enc|enco|encodedcommand)\\s+[A-Za-z0-9+/=]{120,}",
+          "nocase": true
+        },
+        "h": {
+          "regex": "-w(indowstyle)?\\s+h(idden)?",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "p",
+          "e",
+          "h"
+        ]
+      },
+      "description": "Hidden PowerShell running a large encoded payload"
+    },
+    {
+      "name": "Trojan.PowerShell.DownloadCradle",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "script",
+        "lnk",
+        "office"
+      ],
+      "strings": {
+        "i": {
+          "regex": "\\b(IEX|Invoke-Expression)\\b",
+          "nocase": true
+        },
+        "d": {
+          "regex": "(DownloadString|DownloadData|Invoke-WebRequest|\\biwr\\b|Invoke-RestMethod|\\birm\\b)\\s*\\(?\\s*['\"]?https?://",
+          "nocase": true
+        },
+        "w": {
+          "regex": "Net\\.WebClient",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "i",
+          {
+            "any": [
+              "d",
+              "w"
+            ]
+          }
+        ]
+      },
+      "description": "PowerShell that downloads and executes remote code"
+    },
+    {
+      "name": "Exploit.PowerShell.AMSIBypass",
+      "severity": "critical",
+      "category": "exploit",
+      "targets": [
+        "script",
+        "lnk",
+        "office",
+        "pe"
+      ],
+      "strings": {
+        "a": {
+          "text": "AmsiUtils",
+          "nocase": true
+        },
+        "b": {
+          "text": "amsiInitFailed",
+          "nocase": true
+        },
+        "c": {
+          "text": "AmsiScanBuffer",
+          "nocase": true
+        },
+        "d": {
+          "text": "VirtualProtect",
+          "nocase": true
+        },
+        "e": {
+          "regex": "GetField\\(['\"]amsi",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "any": [
+          {
+            "all": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "all": [
+              "c",
+              "d"
+            ]
+          },
+          "e"
+        ]
+      },
+      "description": "Disables the Windows Antimalware Scan Interface"
+    },
+    {
+      "name": "Trojan.Tamper.DisableDefender",
+      "severity": "critical",
+      "category": "tamper",
+      "targets": [
+        "script",
+        "lnk",
+        "pe",
+        "office"
+      ],
+      "strings": {
+        "a": {
+          "regex": "Set-MpPreference\\s+[^\\n]*-Disable(RealtimeMonitoring|BehaviorMonitoring|IOAVProtection|ScriptScanning)\\s+(\\$true|1)",
+          "nocase": true
+        },
+        "b": {
+          "regex": "DisableAntiSpyware\"?\\s*[=/]\\s*(dword:0*1|/t\\s+REG_DWORD\\s+/d\\s+1)",
+          "nocase": true
+        },
+        "c": {
+          "regex": "Add-MpPreference\\s+-ExclusionPath\\s+['\"]?(C:\\\\(\\s|'|\")|\\$env:)",
+          "nocase": true
+        },
+        "d": {
+          "regex": "sc(\\.exe)?\\s+(stop|delete|config)\\s+(WinDefend|WdFilter|Sense)",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "any": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "description": "Attempts to disable or blind Microsoft Defender"
+    },
+    {
+      "name": "Trojan.VBS.Dropper",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "script",
+        "office"
+      ],
+      "strings": {
+        "x": {
+          "regex": "MSXML2\\.(Server)?XMLHTTP|WinHttp\\.WinHttpRequest|Microsoft\\.XMLHTTP",
+          "nocase": true
+        },
+        "s": {
+          "text": "ADODB.Stream",
+          "nocase": true
+        },
+        "v": {
+          "regex": "\\.SaveToFile",
+          "nocase": true
+        },
+        "r": {
+          "regex": "(WScript\\.Shell|Shell\\.Application)",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "x",
+          "s",
+          "v",
+          "r"
+        ]
+      },
+      "description": "Script downloads, saves and runs a remote file"
+    },
+    {
+      "name": "Trojan.HTA.Launcher",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "script"
+      ],
+      "strings": {
+        "h": {
+          "regex": "<hta:application|<script[^>]+(vbscript|jscript)",
+          "nocase": true
+        },
+        "w": {
+          "text": "WScript.Shell",
+          "nocase": true
+        },
+        "p": {
+          "regex": "(powershell|cmd(\\.exe)?\\s*/c|mshta|bitsadmin|certutil)",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "h",
+          "w",
+          "p"
+        ]
+      },
+      "description": "HTML application that spawns system commands"
+    },
+    {
+      "name": "Trojan.Batch.LOLBinDownloader",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "script",
+        "lnk"
+      ],
+      "strings": {
+        "c": {
+          "regex": "certutil(\\.exe)?\\s+[^\\n]*-urlcache[^\\n]*https?://",
+          "nocase": true
+        },
+        "b": {
+          "regex": "bitsadmin(\\.exe)?\\s+/transfer\\s+\\S+\\s+(/download\\s+)?(/priority\\s+\\w+\\s+)?https?://",
+          "nocase": true
+        },
+        "m": {
+          "regex": "mshta(\\.exe)?\\s+['\"]?(https?:|vbscript:|javascript:)",
+          "nocase": true
+        },
+        "r": {
+          "regex": "regsvr32(\\.exe)?\\s+[^\\n]{0,40}/i:https?:",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "any": [
+          "c",
+          "b",
+          "m",
+          "r"
+        ]
+      },
+      "description": "Abuses built-in Windows tools to download payloads"
+    },
+    {
+      "name": "Trojan.LNK.Launcher",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "lnk"
+      ],
+      "description": "Shortcut that silently launches a script interpreter",
+      "strings": {
+        "p": {
+          "text": "powershell",
+          "nocase": true,
+          "wide": true
+        },
+        "m": {
+          "text": "mshta",
+          "nocase": true,
+          "wide": true
+        },
+        "c": {
+          "text": "cmd.exe",
+          "nocase": true,
+          "wide": true
+        },
+        "w": {
+          "text": "wscript",
+          "nocase": true,
+          "wide": true
+        },
+        "h": {
+          "text": "http",
+          "nocase": true,
+          "wide": true
+        },
+        "hid": {
+          "text": "hidden",
+          "nocase": true,
+          "wide": true
+        },
+        "e": {
+          "text": "-enc",
+          "nocase": true,
+          "wide": true
+        },
+        "b": {
+          "text": "FromBase64",
+          "nocase": true,
+          "wide": true
+        }
+      },
+      "condition": {
+        "all": [
+          {
+            "any": [
+              "p",
+              "m",
+              "c",
+              "w"
+            ]
+          },
+          {
+            "atLeast": 2,
+            "of": [
+              "h",
+              "hid",
+              "e",
+              "b"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "Trojan.Macro.Downloader",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "office"
+      ],
+      "strings": {
+        "a": {
+          "regex": "AutoOpen|Auto_Open|Document_Open|Workbook_Open|AutoExec",
+          "nocase": true
+        },
+        "s": {
+          "regex": "WScript\\.Shell|Shell\\.Application|\\bShell\\s*\\(|powershell|CreateProcess",
+          "nocase": true
+        },
+        "d": {
+          "regex": "URLDownloadToFile|XMLHTTP|https?://|ADODB\\.Stream",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "a",
+          "s",
+          "d"
+        ]
+      },
+      "description": "Auto-run Office macro that downloads and executes code"
+    },
+    {
+      "name": "Exploit.PDF.AutoLaunch",
+      "severity": "high",
+      "category": "exploit",
+      "targets": [
+        "pdf"
+      ],
+      "strings": {
+        "o": {
+          "regex": "/(OpenAction|AA)\\b"
+        },
+        "l": {
+          "regex": "/Launch\\b"
+        },
+        "j": {
+          "regex": "/(JavaScript|JS)\\b"
+        },
+        "e": {
+          "regex": "(eval|unescape|String\\.fromCharCode)\\s*\\("
+        },
+        "x": {
+          "regex": "/EmbeddedFile\\b[\\s\\S]{0,200}\\.(exe|scr|js|vbs|bat)",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "o",
+          {
+            "any": [
+              "l",
+              {
+                "all": [
+                  "j",
+                  "e"
+                ]
+              },
+              "x"
+            ]
+          }
+        ]
+      },
+      "description": "PDF that runs scripts or programs when opened"
+    },
+    {
+      "name": "Worm.Autorun.Inf",
+      "severity": "medium",
+      "category": "worm",
+      "targets": [
+        "script"
+      ],
+      "strings": {
+        "a": {
+          "regex": "^\\s*\\[autorun\\]",
+          "nocase": true
+        },
+        "b": {
+          "regex": "(open|shellexecute|shell\\\\[^\\n]+\\\\command)\\s*=\\s*[^\\n]+\\.(exe|scr|bat|cmd|vbs|js|pif)",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "a",
+          "b"
+        ]
+      },
+      "description": "USB autorun worm launcher"
+    },
+    {
+      "name": "CoinMiner.XMRig",
+      "severity": "medium",
+      "category": "pua",
+      "targets": [
+        "pe",
+        "script",
+        "data"
+      ],
+      "strings": {
+        "a": {
+          "text": "xmrig",
+          "nocase": true
+        },
+        "b": {
+          "text": "stratum+tcp://",
+          "nocase": true
+        },
+        "c": {
+          "text": "--donate-level",
+          "nocase": true
+        },
+        "d": {
+          "text": "randomx",
+          "nocase": true
+        },
+        "e": {
+          "text": "cryptonight",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "atLeast": 3,
+        "of": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ]
+      },
+      "description": "XMRig cryptocurrency miner"
+    },
+    {
+      "name": "Trojan.Shellcode.Loader",
+      "severity": "high",
+      "category": "trojan",
+      "targets": [
+        "script"
+      ],
+      "strings": {
+        "a": {
+          "regex": "VirtualAlloc",
+          "nocase": true
+        },
+        "b": {
+          "regex": "(CreateThread|Marshal\\]::Copy|RtlMoveMemory|GetDelegateForFunctionPointer)",
+          "nocase": true
+        },
+        "c": {
+          "regex": "(0x[0-9a-f]{2}\\s*,\\s*){200,}",
+          "nocase": true
+        },
+        "d": {
+          "regex": "\\[Byte\\[\\]\\]\\s*\\$\\w+\\s*=\\s*\\[System\\.Convert\\]::FromBase64String",
+          "nocase": true
+        }
+      },
+      "condition": {
+        "all": [
+          "a",
+          "b",
+          {
+            "any": [
+              "c",
+              "d"
+            ]
+          }
+        ]
+      },
+      "description": "Script that loads and executes raw shellcode in memory"
+    }
+  ]
+}
