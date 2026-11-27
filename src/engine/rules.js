@@ -1,7 +1,10 @@
 'use strict';
 // Moth rule engine: a compact YARA-style pattern language expressed in JSON.
-// Rule: { name, severity, category, targets?: ["pe","script","office","any",...],
+// Rule: { name, severity, category, targets?: ["pe","script","office","lnk","pdf","data"],
+//         maxSize?: bytes, nameRegex?: "regex matched against the file name",
 //         strings: { id: { text|hex|regex, nocase?, wide? } }, condition }
+// Rules never use the "any" target: every rule must say which file kinds it applies to,
+// which keeps documentation, YARA files and threat reports from matching.
 // Condition: "a" | { all: [...] } | { any: [...] } | { atLeast: n, of: [...] } | { not: cond }
 
 function hexToBuf(hex) {
@@ -26,7 +29,7 @@ function compile(rules) {
         }
         strings[id] = c;
       }
-      compiled.push({ ...r, strings, targets: r.targets || ['any'] });
+      compiled.push({ ...r, strings, targets: r.targets || ['pe'], nameRe: r.nameRegex ? new RegExp(r.nameRegex, 'i') : null });
     } catch (err) {
       // skip malformed rules rather than breaking the engine
     }
@@ -43,11 +46,13 @@ function evalCond(cond, hits) {
   return false;
 }
 
-// ctx: { buf, latin1, lower, kind }
+// ctx: { buf, latin1, lower, kind, name?, size? }
 function match(compiledRules, ctx) {
   const results = [];
   for (const rule of compiledRules) {
-    if (!rule.targets.includes('any') && !rule.targets.includes(ctx.kind)) continue;
+    if (!rule.targets.includes(ctx.kind)) continue;
+    if (rule.maxSize && ctx.size > rule.maxSize) continue;
+    if (rule.nameRe && !rule.nameRe.test(ctx.name || '')) continue;
     const hits = new Set();
     for (const s of Object.values(rule.strings)) {
       let found = false;

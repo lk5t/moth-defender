@@ -151,12 +151,36 @@ async function removeAutorun(a) {
   return /success/i.test(out);
 }
 
-// Safety net: heuristic-only detections inside the Windows directory are reported, never auto-removed.
+// Processes that must never be terminated, whatever a detection says.
+const CRITICAL_PROCESSES = new Set(['system', 'idle', 'registry', 'smss.exe', 'csrss.exe', 'wininit.exe', 'winlogon.exe', 'services.exe', 'lsass.exe', 'lsaiso.exe',
+  'svchost.exe', 'explorer.exe', 'dwm.exe', 'fontdrvhost.exe', 'sihost.exe', 'ctfmon.exe', 'taskhostw.exe', 'msmpeng.exe', 'nissrv.exe', 'securityhealthservice.exe',
+  'spoolsv.exe', 'searchindexer.exe', 'runtimebroker.exe', 'startmenuexperiencehost.exe', 'shellexperiencehost.exe', 'textinputhost.exe', 'conhost.exe',
+  'audiodg.exe', 'wudfhost.exe', 'memory compression', 'moth defender.exe', 'mothdefender.exe']);
+function isCriticalProcess(name, pid) {
+  if (!pid || pid <= 4 || pid === process.pid || pid === process.ppid) return true;
+  return CRITICAL_PROCESSES.has(String(name || '').toLowerCase());
+}
+
+// Safety net for automatic actions (manual actions by the user are always allowed):
+//  - potentially unwanted apps are only reported
+//  - inside the Windows directory only confirmed (curated hash) malware is auto-removed
 function canAutoRemove(t) {
   if (!t.file) return false;
-  if (t.engine !== 'Heuristics') return true;
+  if (t.category === 'pua') return false;
+  if (t.confidence === 'confirmed' || t.category === 'test') return true;
   const win = (process.env.windir || process.env.SystemRoot || 'C:\\Windows').toLowerCase();
   return !(isWin && t.file.toLowerCase().startsWith(win + '\\'));
 }
 
-module.exports = { removeAutorun, canAutoRemove, listProcesses, listAutoruns, quickScanLocations, fullScanLocations, realtimeLocations, protectedFolders, verifySignatures, killProcess, topWriters, startupFolders, isWin };
+// Folders that are never scanned: other security products' data (their quarantines and
+// signature databases contain malware patterns by design).
+function securityProductDirs() {
+  if (!isWin) return [];
+  const pd = process.env.ProgramData || 'C:\\ProgramData';
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  return [path.join(pd, 'Microsoft\\Windows Defender'), path.join(pf, 'Windows Defender'), path.join(pd, 'Malwarebytes'),
+    path.join(pd, 'Bitdefender'), path.join(pd, 'Kaspersky Lab'), path.join(pd, 'ESET'), path.join(pd, 'Avast Software'), path.join(pd, 'AVG'),
+    path.join(pd, 'Norton'), path.join(pd, 'Sophos'), path.join(pd, 'CrowdStrike')];
+}
+
+module.exports = { removeAutorun, canAutoRemove, isCriticalProcess, securityProductDirs, listProcesses, listAutoruns, quickScanLocations, fullScanLocations, realtimeLocations, protectedFolders, verifySignatures, killProcess, topWriters, startupFolders, isWin };

@@ -5,7 +5,7 @@ const path = require('path');
 const { entropy } = require('./pe');
 
 const EXEC_EXT = new Set(['.exe', '.scr', '.com', '.pif', '.cpl', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.ps1', '.lnk', '.msi', '.jar', '.dll', '.sys']);
-const DOC_DECOY = /\.(pdf|docx?|xlsx?|pptx?|txt|jpe?g|png|gif|mp4|mp3|zip|rar|invoice|rtf)$/i;
+const DOC_DECOY = /\.(pdf|docx?|xlsx?|pptx?|txt|jpe?g|png|gif|mp4|mp3|rtf|csv)$/i;
 
 const API_GROUPS = [
   { id: 'inject', label: 'Remote process injection APIs', points: 35, need: 3,
@@ -14,12 +14,10 @@ const API_GROUPS = [
     apis: ['NtUnmapViewOfSection', 'ZwUnmapViewOfSection', 'SetThreadContext', 'Wow64SetThreadContext', 'ResumeThread', 'GetThreadContext'] },
   { id: 'keylog', label: 'Keystroke capture APIs', points: 20, need: 2,
     apis: ['SetWindowsHookExA', 'SetWindowsHookExW', 'GetAsyncKeyState', 'GetKeyboardState', 'GetForegroundWindow', 'MapVirtualKeyA'] },
-  { id: 'antidbg', label: 'Anti-debugging checks', points: 8, need: 2,
-    apis: ['IsDebuggerPresent', 'CheckRemoteDebuggerPresent', 'NtQueryInformationProcess', 'OutputDebugStringA', 'GetTickCount'] },
+  { id: 'antidbg', label: 'Anti-debugging checks', points: 4, need: 3,
+    apis: ['CheckRemoteDebuggerPresent', 'NtQueryInformationProcess', 'NtSetInformationThread', 'OutputDebugStringA'] },
   { id: 'crypto', label: 'Bulk file encryption capability', points: 12, need: 3,
     apis: ['CryptEncrypt', 'CryptGenKey', 'CryptImportKey', 'BCryptEncrypt', 'FindFirstFileW', 'FindNextFileW', 'MoveFileExW'] },
-  { id: 'dyn', label: 'Dynamic API resolution', points: 8, need: 2,
-    apis: ['LoadLibraryA', 'LoadLibraryW', 'GetProcAddress', 'LdrGetProcedureAddress'] },
   { id: 'priv', label: 'Privilege escalation / token manipulation', points: 10, need: 2,
     apis: ['AdjustTokenPrivileges', 'OpenProcessToken', 'LookupPrivilegeValueA', 'LookupPrivilegeValueW', 'ImpersonateLoggedOnUser', 'DuplicateTokenEx'] },
   { id: 'net', label: 'Raw network download', points: 6, need: 2,
@@ -83,10 +81,11 @@ function nameIndicators(filePath) {
   const out = [];
   const base = path.basename(filePath);
   const ext = path.extname(base).toLowerCase();
-  if (/[‮‭‏]/.test(base)) out.push({ label: 'Right-to-left override in file name (extension spoofing)', points: 85 });
+  // "decisive" indicators are tricks with no legitimate use; they alone justify a detection.
+  if (/[\u202E\u202D]/.test(base) && EXEC_EXT.has(ext)) out.push({ label: 'Right-to-left override in file name (extension spoofing)', points: 85, decisive: true });
   if (EXEC_EXT.has(ext)) {
     const stem = base.slice(0, -ext.length);
-    if (DOC_DECOY.test(stem)) out.push({ label: `Double extension disguise (${stem.slice(stem.lastIndexOf('.'))}${ext})`, points: 75 });
+    if (DOC_DECOY.test(stem) && !['.dll', '.sys', '.msi', '.lnk'].includes(ext)) out.push({ label: `Double extension disguise (${stem.slice(stem.lastIndexOf('.'))}${ext})`, points: 75, decisive: true });
     if (/\s{8,}/.test(stem)) out.push({ label: 'Padded file name hides real extension', points: 30 });
   }
   return out;

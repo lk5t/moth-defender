@@ -6,6 +6,7 @@ const path = require('path');
 const { Scanner } = require('./scanner');
 const definitions = require('./definitions');
 const system = require('./system');
+const trust = require('./trust');
 
 const job = workerData;
 let paused = false;
@@ -53,8 +54,8 @@ async function main() {
   const timer = setInterval(post, 200);
 
   const report = (r) => {
-    for (const t of r.threats) { t.file = r.path; t.sha256 = r.sha256; found.push(t); stats.threats++; parentPort.postMessage({ type: 'threat', threat: t }); }
-    if (r.suspicious && !r.threats.length) { suspicious.push({ path: r.path, ...r.suspicious }); stats.suspicious++; }
+    for (const t of r.threats) { found.push(t); stats.threats++; parentPort.postMessage({ type: 'threat', threat: t }); }
+    for (const x of r.suspicious) { suspicious.push(x); stats.suspicious++; }
   };
 
   const scanOne = async (file) => {
@@ -74,9 +75,13 @@ async function main() {
     const procs = await system.listProcesses();
     const exes = new Set();
     for (const p of procs) {
-      for (const t of scanner.scanCommandLine(p.cmd, `Process ${p.name} (PID ${p.pid})`)) {
-        t.file = null; t.processPath = p.path || null; t.pid = p.pid; found.push(t); stats.threats++; parentPort.postMessage({ type: 'threat', threat: t });
+      const c = scanner.scanCommandLine(p.cmd, `Process ${p.name} (PID ${p.pid})`);
+      for (const t of c.threats) {
+        t.file = null; t.processPath = p.path || null;
+        if (!system.isCriticalProcess(p.name, p.pid)) t.pid = p.pid;
+        found.push(t); stats.threats++; parentPort.postMessage({ type: 'threat', threat: t });
       }
+      suspicious.push(...c.suspicious);
       if (p.path && !isExcluded(p.path)) exes.add(p.path);
     }
     stats.discovered += exes.size;
@@ -89,9 +94,11 @@ async function main() {
     post();
     const autoruns = await system.listAutoruns();
     for (const a of autoruns) {
-      for (const t of scanner.scanCommandLine(a.command, `Autorun: ${a.name}`)) {
+      const c = scanner.scanCommandLine(a.command, `Autorun: ${a.name}`);
+      for (const t of c.threats) {
         t.file = null; t.autorun = a; found.push(t); stats.threats++; parentPort.postMessage({ type: 'threat', threat: t });
       }
+      suspicious.push(...c.suspicious);
       if (a.path && fs.existsSync(a.path) && !isExcluded(a.path)) { stats.discovered++; await scanOne(a.path); }
     }
   }
@@ -118,21 +125,19 @@ async function main() {
   stats.walking = false;
   await Promise.all(inflight);
 
-  // Phase 4: false-positive reduction — heuristic hits on validly signed binaries are dropped.
+  // Phase 4: false-positive elimination. Every non-confirmed detection is checked against
+  // digital signatures and the known-good software hash database before it is reported.
   stats.phase = 'Verifying results';
   post();
-  const heurFiles = [...new Set(found.filter((t) => t.engine === 'Heuristics' && t.file && !t.path.includes(' > ')).map((t) => t.file))];
-  let cleared = [];
-  if (heurFiles.length && system.isWin) {
-    const sigs = await system.verifySignatures(heurFiles.slice(0, 200));
-    cleared = Object.entries(sigs).filter(([, s]) => s.status === 'Valid').map(([p]) => p);
-  }
-  const finalThreats = found.filter((t) => !(t.engine === 'Heuristics' && cleared.includes(t.file)));
+  const verdict = await trust.adjudicate({ threats: found, suspicious }, { cloud: job.cloudCheck !== false });
+  const finalThreats = verdict.threats;
+  const cleared = verdict.cleared;
 
   clearInterval(timer);
   stats.phase = stopped ? 'Stopped' : 'Complete';
   stats.threats = finalThreats.length;
-  parentPort.postMessage({ type: 'done', stopped, stats: { ...stats, elapsed: Date.now() - started }, threats: finalThreats, suspicious, cleared });
+  stats.suspicious = verdict.suspicious.length;
+  parentPort.postMessage({ type: 'done', stopped, stats: { ...stats, elapsed: Date.now() - started }, threats: finalThreats, suspicious: verdict.suspicious, cleared });
 }
 
 main().catch((e) => parentPort.postMessage({ type: 'error', error: e.message }));

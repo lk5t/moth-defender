@@ -28,6 +28,16 @@ let currentScan = null;
 let quitting = false;
 let updateState = { status: 'idle', version: null, progress: 0, error: null };
 
+// Paths that are never scanned: Moth Defender itself (its definitions contain malware patterns
+// by design), its data folder, and other security products' data folders.
+function alwaysExcluded() {
+  const p = paths();
+  const list = [p.userData, ...system.securityProductDirs()];
+  if (app.isPackaged) list.push(path.dirname(process.execPath), process.resourcesPath);
+  else list.push(path.join(ROOT, 'src'), path.join(ROOT, 'definitions'), path.join(ROOT, 'node_modules'), path.join(ROOT, 'dist'));
+  return list;
+}
+
 const paths = () => {
   const ud = app.getPath('userData');
   return {
@@ -132,7 +142,7 @@ function scanJob(opts) {
   return {
     type: opts.type, label, roots, smart, includeProcesses, includeAutoruns,
     settings: { sensitivity: s.sensitivity, scanArchives: s.scanArchives },
-    exclusions: s.exclusions, bundledDefs: p.bundledDefs, userDefs: p.userDefs, skipPrefix: p.quarantine,
+    exclusions: [...s.exclusions, ...alwaysExcluded()], cloudCheck: s.cloudCheck, bundledDefs: p.bundledDefs, userDefs: p.userDefs, skipPrefix: p.quarantine,
   };
 }
 
@@ -162,6 +172,7 @@ async function finishScan(m) {
   if (auto !== 'report') {
     const done = new Map(); // file -> resulting status
     for (const t of threats) {
+      if (t.category === 'pua') continue; // potentially unwanted: the user decides
       if (t.pid) { await system.killProcess(t.pid); t.status = 'process terminated'; }
       if (t.autorun && await system.removeAutorun(t.autorun)) t.status = 'startup entry removed';
       if (!t.file || !system.canAutoRemove(t)) continue;
@@ -179,12 +190,12 @@ async function finishScan(m) {
   const summary = {
     id: Date.now().toString(36), type: scan.job.type, label: scan.job.label, date: new Date().toISOString(),
     duration: m.stats.elapsed, scanned: m.stats.scanned, bytes: m.stats.bytes, threats: threats.length, resolved: threats.length - unresolved,
-    suspicious: m.suspicious.length, stopped: m.stopped,
+    suspicious: m.suspicious.length, cleared: (m.cleared || []).length, stopped: m.stopped,
   };
   store.addHistory(summary);
   store.set({ lastScan: summary });
   currentScan = null;
-  send('scan-done', { summary, threats, suspicious: m.suspicious });
+  send('scan-done', { summary, threats, suspicious: m.suspicious, cleared: m.cleared || [] });
 
   if (threats.length) {
     addEvent({ level: 'threat', title: `${summary.label}: ${threats.length} threat(s) found`, message: threats.slice(0, 3).map((t) => `${t.name} — ${t.path}`).join('\n'), resolved: unresolved === 0 });
@@ -279,10 +290,10 @@ function registerIpc() {
   });
   ipcMain.handle('threat:action', async (_, { action, threat }) => {
     try {
-      if (action === 'quarantine') { await quarantine.add(threat.file, threat); }
+      if (action === 'quarantine') { await quarantine.add(threat.file, { name: threat.name || 'Suspicious', severity: threat.severity || 'low' }); }
       else if (action === 'delete') { await removeFile(threat.file); }
       else if (action === 'exclude') { const ex = new Set(store.get('exclusions')); ex.add(threat.file); setSettings({ exclusions: [...ex] }); }
-      else if (action === 'kill' && threat.pid) { await system.killProcess(threat.pid); }
+      else if (action === 'kill' && threat.pid) { if (system.isCriticalProcess(null, threat.pid)) throw new Error('Protected system process'); await system.killProcess(threat.pid); }
       return { ok: true, status: { quarantine: 'quarantined', delete: 'deleted', exclude: 'excluded', ignore: 'ignored', kill: 'process terminated' }[action] };
     } catch (e) { return { ok: false, error: e.code === 'ENOENT' ? 'File no longer exists' : e.message }; }
   });
@@ -326,7 +337,7 @@ app.whenReady().then(() => {
   quarantine = new Quarantine(p.quarantine);
   reloadDefs();
   protection = new Protection({
-    store, quarantine, quarantineDir: p.quarantine, defsPaths: { bundledDefs: p.bundledDefs, userDefs: p.userDefs },
+    store, quarantine, quarantineDir: p.quarantine, alwaysExcluded: alwaysExcluded(), defsPaths: { bundledDefs: p.bundledDefs, userDefs: p.userDefs },
     onThreat: (t) => {
       const ev = addEvent({ level: 'threat', title: `${t.source}: ${t.name}`, message: `${t.path}\nAction: ${t.action}`, threat: t, resolved: t.action !== 'detected' });
       send('rt-threat', { ...t, eventId: ev.id });

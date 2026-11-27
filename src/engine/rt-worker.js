@@ -18,7 +18,7 @@ parentPort.on('message', async (m) => {
       const r = await scanner.scanFile(m.path);
       parentPort.postMessage({ id: m.id, result: r });
     } else if (m.type === 'cmd') {
-      parentPort.postMessage({ id: m.id, result: { threats: scanner.scanCommandLine(m.cmd, m.label) } });
+      parentPort.postMessage({ id: m.id, result: scanner.scanCommandLine(m.cmd, m.label) });
     }
   } catch (e) {
     parentPort.postMessage({ id: m.id, error: e.message });

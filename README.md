@@ -12,11 +12,27 @@ After you install it, the app updates itself whenever a new release is published
 | Layer | What it does |
 |---|---|
 | **Signatures** | SHA-256 matching against curated hashes plus a live malware feed from abuse.ch MalwareBazaar, refreshed every 6 hours and labelled with the malware family. |
-| **Moth Rules** | Pattern rules in a YARA-like format ([`definitions/rules.json`](definitions/rules.json)) covering ransomware (WannaCry, LockBit, backup wiping, ransom notes), RATs (AsyncRAT, Remcos, njRAT, Quasar), Cobalt Strike-style beacons, Mimikatz, stealers, PowerShell cradles, AMSI bypass, Defender tampering, LOLBin abuse, macro droppers, Follina, PDF exploits and miners. |
-| **Heuristics** | Static analysis of PE files (injection, hollowing and keylogging API sets, packers, entropy, W+X sections, entry-point anomalies, embedded droppers, unsigned drivers) and of scripts and documents (obfuscation, encoded payloads, auto-run macros), plus disguise tricks such as `invoice.pdf.exe` and right-to-left override characters. Heuristic hits on files with a valid Authenticode signature are discarded to cut false positives. |
-| **Containers** | Recursively unpacks ZIP archives and Office documents (`vbaProject.bin`, external template and OLE injection, `ms-msdt`). |
+| **Moth Rules** | Multi-indicator pattern rules ([`scripts/build-rules.py`](scripts/build-rules.py) → `definitions/rules.json`) covering ransomware, RATs (AsyncRAT, Remcos, njRAT, Quasar), Cobalt Strike-style beacons, Mimikatz, stealers, malicious PowerShell, AMSI bypass, Defender tampering, LOLBin abuse, macro and VBS droppers, Follina, PDF exploits and USB worms. |
+| **PowerShell decoding** | `-EncodedCommand` payloads are decoded, and the decoded script is judged on what it actually does. |
+| **Heuristics** | Static analysis of executables, scripts and documents. Its findings are **report-only** (see below). |
+| **Containers** | Recursively unpacks ZIP archives and Office documents. |
 
-The self-test (`npm test`) checks 14 attack-technique samples (all detected) and then sweeps a clean corpus. Across 33,000+ clean system files it raised **0 false positives**.
+## False-positive policy
+
+The engine is built to **never act on legitimate software**:
+
+1. **Conclusive evidence only.** A rule must combine several independent malicious indicators. A keyword that also appears in admin scripts, installers, security tools or threat reports is never enough. For example, `iex (irm https://…)` alone is how Chocolatey and Scoop install. It only counts when combined with a hidden window, a raw public IP, a paste site, or similar.
+2. **Heuristics are report-only.** Unusual-but-unproven files are listed as *Suspicious* and never quarantined, deleted or killed automatically. The exceptions are disguise tricks that have no legitimate use: `invoice.pdf.exe` and right-to-left-override file names.
+3. **Trust layer veto.** Before any action, every detection except curated confirmed-malware hashes is checked two ways:
+   - **Authenticode signature:** validly signed files are cleared.
+   - **Known-good hash lookup:** files listed in the NIST NSRL database (via CIRCL hashlookup) are cleared. Only the file's hash is sent, never the file.
+4. **Safety nets.** These are never auto-actioned:
+   - critical Windows processes;
+   - files in the Windows directory (unless they match a confirmed malware hash);
+   - potentially unwanted apps such as coin miners (you decide);
+   - Moth Defender's own files and other antivirus products' data folders.
+5. **Ransomware Shield needs proof.** It triggers only when files' contents no longer match their type *and* look encrypted (high entropy), or when real ransom notes appear. Bulk copies, cloud syncs and photo imports never trigger it. It also never blames a signed application.
+6. **Regression tests.** `npm test` must detect every malicious sample, flag **none** of the legitimate look-alikes, and find **zero** threats in a clean corpus. CI blocks a release if any of these fail.
 
 ## Real-time protection
 

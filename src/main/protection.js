@@ -1,23 +1,41 @@
 'use strict';
 // Always-on protection layers: on-access file shield, ransomware shield, startup guard, process guard.
+// Every automatic action is gated by the trust layer (signatures + known-good hashes) and by
+// system safety nets (critical processes, Windows directory, potentially-unwanted apps).
 const path = require('path');
 const fs = require('fs');
 const { Worker } = require('worker_threads');
 const chokidar = require('chokidar');
 const system = require('../engine/system');
+const trust = require('../engine/trust');
+const { entropy } = require('../engine/pe');
+const { SMART_EXT } = require('../engine/scanner');
 
 // Worker scripts are unpacked from app.asar (see build.asarUnpack) so worker_threads can load them.
 const enginePath = (f) => path.join(__dirname, '..', 'engine', f).replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
-const { SMART_EXT } = require('../engine/scanner');
+
+// File-type signatures used by the Ransomware Shield to prove a file was encrypted.
+const MAGIC = {
+  '.pdf': (b) => b.toString('latin1', 0, 5).includes('%PDF'),
+  '.docx': (b) => b[0] === 0x50 && b[1] === 0x4b, '.xlsx': (b) => b[0] === 0x50 && b[1] === 0x4b, '.pptx': (b) => b[0] === 0x50 && b[1] === 0x4b,
+  '.zip': (b) => b[0] === 0x50 && b[1] === 0x4b, '.odt': (b) => b[0] === 0x50 && b[1] === 0x4b,
+  '.doc': (b) => b.readUInt32BE(0) === 0xd0cf11e0, '.xls': (b) => b.readUInt32BE(0) === 0xd0cf11e0, '.ppt': (b) => b.readUInt32BE(0) === 0xd0cf11e0,
+  '.jpg': (b) => b[0] === 0xff && b[1] === 0xd8, '.jpeg': (b) => b[0] === 0xff && b[1] === 0xd8,
+  '.png': (b) => b.readUInt32BE(0) === 0x89504e47, '.gif': (b) => b.toString('latin1', 0, 4) === 'GIF8',
+  '.mp4': (b) => b.toString('latin1', 4, 8) === 'ftyp', '.mov': (b) => b.toString('latin1', 4, 8) === 'ftyp',
+  '.mp3': (b) => b.toString('latin1', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0),
+  '.txt': (b) => entropy(b) < 6.5, '.csv': (b) => entropy(b) < 6.5,
+};
 
 class Protection {
-  constructor({ store, quarantine, defsPaths, onThreat, onEvent, quarantineDir }) {
+  constructor({ store, quarantine, defsPaths, onThreat, onEvent, quarantineDir, alwaysExcluded }) {
     this.store = store;
     this.quarantine = quarantine;
     this.defsPaths = defsPaths;
     this.onThreat = onThreat;
     this.onEvent = onEvent;
     this.quarantineDir = quarantineDir;
+    this.alwaysExcluded = alwaysExcluded || [];
     this.pending = new Map();
     this.seq = 0;
     this.watcher = null;
@@ -26,6 +44,7 @@ class Protection {
     this.knownAutoruns = null;
     this.knownPids = new Set();
     this.recentlyScanned = new Map();
+    this.reportedSuspicious = new Set();
     this.stats = { filesScanned: 0, blocked: 0 };
     this.startWorker();
   }
@@ -63,11 +82,10 @@ class Protection {
   }
 
   isExcluded(p) {
-    const n = system.isWin ? p.toLowerCase() : p;
-    return (this.store.get('exclusions') || []).some((e) => {
-      const x = system.isWin ? path.resolve(e).toLowerCase() : path.resolve(e);
-      return n === x || n.startsWith(x + path.sep);
-    });
+    if (!p) return false;
+    const norm = (x) => (system.isWin ? path.resolve(x).toLowerCase() : path.resolve(x));
+    const n = norm(p);
+    return [...(this.store.get('exclusions') || []), ...this.alwaysExcluded].some((e) => { const x = norm(e); return n === x || n.startsWith(x + path.sep); });
   }
 
   apply() {
@@ -78,6 +96,34 @@ class Protection {
     this.timers = [];
     if (s.startupGuard) { this.checkAutoruns(); this.timers.push(setInterval(() => this.checkAutoruns(), 45000)); }
     if (s.processGuard) { this.checkProcesses(true); this.timers.push(setInterval(() => this.checkProcesses(false), 10000)); }
+  }
+
+  // ---------- shared decision logic ----------
+  // Vet detections, then act only on what survives. Suspicious items are logged, never acted on.
+  async handleDetections({ threats = [], suspicious = [] }, source, extra = {}) {
+    const verdict = await trust.adjudicate({ threats, suspicious }, { cloud: this.store.get('cloudCheck') !== false });
+    const auto = this.store.get('autoAction');
+    for (const t of verdict.threats) {
+      let action = 'detected';
+      if (auto !== 'report' && t.category !== 'pua') {
+        if (extra.pid && !system.isCriticalProcess(extra.name, extra.pid)) { await system.killProcess(extra.pid); action = 'process terminated'; }
+        if (t.autorun && await system.removeAutorun(t.autorun)) action = 'startup entry removed';
+        if (system.canAutoRemove(t) && fs.existsSync(t.file)) {
+          try {
+            if (auto === 'delete') { await fs.promises.unlink(t.file); action = 'deleted'; }
+            else { await this.quarantine.add(t.file, t); action = extra.pid ? 'terminated & quarantined' : 'quarantined'; }
+            this.stats.blocked++;
+          } catch (e) { action = `could not ${auto} (${e.code || e.message})`; }
+        }
+      }
+      this.onThreat({ ...t, source, action, ...extra });
+    }
+    for (const s of verdict.suspicious) {
+      const key = s.sha256 ? `${s.path}|${s.sha256}` : `${s.name}|${s.details.join('|')}`;
+      if (this.reportedSuspicious.has(key)) continue;
+      this.reportedSuspicious.add(key);
+      this.onEvent({ level: 'info', title: `Suspicious item observed (no action taken)`, message: `${s.path}\n${s.details.slice(0, 3).join(' · ')}`, suspicious: s });
+    }
   }
 
   // ---------- On-access file shield ----------
@@ -104,75 +150,94 @@ class Protection {
     if (this.recentlyScanned.size > 5000) this.recentlyScanned.clear();
     let r;
     try { r = await this.call({ type: 'file', path: p }); } catch (_) { return; }
+    if (!r) return;
     this.stats.filesScanned++;
-    if (r && r.threats && r.threats.length) await this.handleThreats(r.threats.map((t) => ({ ...t, file: p, sha256: r.sha256 })), 'Real-time Protection');
-  }
-
-  async handleThreats(threats, source, extra = {}) {
-    const auto = this.store.get('autoAction');
-    for (const t of threats) {
-      let action = 'detected';
-      if (extra.pid && auto !== 'report') { await system.killProcess(extra.pid); action = 'process terminated'; }
-      if (t.autorun && auto !== 'report' && await system.removeAutorun(t.autorun)) action = 'startup entry removed';
-      if (!system.canAutoRemove(t)) { /* never auto-remove OS files on heuristics alone */ }
-      else if (auto === 'quarantine' && t.file && fs.existsSync(t.file)) {
-        try { await this.quarantine.add(t.file, t); action = extra.pid ? 'terminated & quarantined' : 'quarantined'; this.stats.blocked++; } catch (e) { action = `could not quarantine (${e.code || e.message})`; }
-      } else if (auto === 'delete' && t.file && fs.existsSync(t.file)) {
-        try { await fs.promises.unlink(t.file); action = 'deleted'; this.stats.blocked++; } catch (_) { action = 'could not delete'; }
-      }
-      this.onThreat({ ...t, source, action, ...extra });
-    }
+    if (r.threats.length || r.suspicious.length) await this.handleDetections(r, 'Real-time Protection');
   }
 
   // ---------- Ransomware shield ----------
+  // Triggers only on PROOF of encryption: files whose content no longer matches their type and
+  // looks random, or several ransom notes. Bulk copies, syncs and photo imports do not qualify.
   startRansomShield() {
     if (this.ransomWatcher) return;
     const dirs = system.protectedFolders();
     if (!dirs.length) return;
-    this.ransomEvents = [];
+    this.encrypted = [];
+    this.notes = [];
     this.ransomCooldown = 0;
     this.ransomWatcher = chokidar.watch(dirs, { ignoreInitial: true, depth: 8, ignorePermissionErrors: true, ignored: /[\\/](node_modules|\.git)[\\/]/ });
-    const push = (kind) => (p) => this.onProtectedChange(kind, p);
-    this.ransomWatcher.on('add', push('add')).on('change', push('change')).on('unlink', push('unlink')).on('error', () => {});
+    const push = (p) => this.onProtectedChange(p);
+    this.ransomWatcher.on('add', push).on('change', push).on('error', () => {});
   }
 
   stopRansomShield() { if (this.ransomWatcher) { this.ransomWatcher.close().catch(() => {}); this.ransomWatcher = null; } }
 
-  onProtectedChange(kind, p) {
+  async encryptionEvidence(p) {
+    const base = path.basename(p).toLowerCase();
+    let ext = path.extname(base);
+    if (!MAGIC[ext]) {
+      const inner = path.extname(base.slice(0, -ext.length)); // photo.jpg.locked -> .jpg
+      if (!MAGIC[inner]) return false;
+      ext = inner;
+    }
+    let fh;
+    try {
+      fh = await fs.promises.open(p, 'r');
+      const buf = Buffer.alloc(4096);
+      const { bytesRead } = await fh.read(buf, 0, 4096, 0);
+      if (bytesRead < 1024) return false;
+      const b = buf.subarray(0, bytesRead);
+      return !MAGIC[ext](b) && entropy(b) > 7.6;
+    } catch (_) { return false; } finally { if (fh) await fh.close().catch(() => {}); }
+  }
+
+  async onProtectedChange(p) {
     const now = Date.now();
-    this.ransomEvents.push({ kind, p, t: now });
-    this.ransomEvents = this.ransomEvents.filter((e) => now - e.t < 8000);
-    if (now < this.ransomCooldown) return;
-    const ev = this.ransomEvents;
-    const modified = ev.filter((e) => e.kind !== 'add').length;
-    const added = ev.filter((e) => e.kind === 'add');
-    const exts = new Set(added.map((e) => path.extname(e.p).toLowerCase()));
-    const unknownExt = added.filter((e) => /\.(locked|encrypted|crypt\w*|enc|lockbit|ryk|wnry|wncry|\w{5,10})$/i.test(e.p) && !/\.(docx|xlsx|pptx|jpeg|torrent|backup|webp)$/i.test(e.p)).length;
-    const notes = added.filter((e) => /(readme|decrypt|restore|how[_-]?to|recover)[^\\/]*\.(txt|html?|hta)$/i.test(path.basename(e.p))).length;
-    const mass = modified >= 40 && (unknownExt >= 15 || (exts.size <= 2 && added.length >= 25));
-    if (mass || notes >= 3) {
+    if (now < this.ransomCooldown || this.isExcluded(p)) return;
+    const base = path.basename(p);
+    if (/(readme|decrypt|restore|how[_-]?to|recover|ransom)[^\\/]*\.(txt|html?|hta)$/i.test(base)) {
+      try {
+        const txt = (await fs.promises.readFile(p)).toString('utf8', 0, 32768);
+        if (/(files|data) (have been|are|were) (encrypted|locked)/i.test(txt) && /(bitcoin|\.onion|decrypt)/i.test(txt)) this.notes.push({ p, t: now });
+      } catch (_) { /* ignore */ }
+    } else if (await this.encryptionEvidence(p)) {
+      this.encrypted.push({ p, t: now });
+    }
+    this.encrypted = this.encrypted.filter((e) => now - e.t < 30000);
+    this.notes = this.notes.filter((e) => now - e.t < 60000);
+    const enc = new Set(this.encrypted.map((e) => e.p)).size;
+    if (enc >= 8 || (this.notes.length >= 2 && enc >= 2) || this.notes.length >= 4) {
       this.ransomCooldown = now + 60000;
-      this.ransomwareAlert({ modified, unknownExt, notes, sample: ev.slice(-5).map((e) => e.p) });
+      const info = { enc, notes: this.notes.length, sample: this.encrypted.slice(-5).map((e) => e.p) };
+      this.encrypted = []; this.notes = [];
+      await this.ransomwareAlert(info);
     }
   }
 
   async ransomwareAlert(info) {
     const writers = await system.topWriters();
-    const suspect = writers.find((w) => !/^(System|svchost|MsMpEng|SearchIndexer|explorer|OneDrive|Dropbox|MothDefender|Moth Defender|electron|backgroundTaskHost|TiWorker|msiexec)/i.test(w.name) && w.writeRate > 0);
+    const procs = await system.listProcesses();
+    let suspect = null;
+    for (const w of writers) {
+      const proc = procs.find((x) => x.pid === w.pid);
+      if (!proc || !proc.path || system.isCriticalProcess(proc.name, proc.pid) || this.isExcluded(proc.path) || !(w.writeRate > 0)) continue;
+      const sig = system.isWin ? (await trust.signatures([proc.path]))[proc.path] : null;
+      if (sig && sig.valid) continue; // never blame a signed application
+      suspect = proc;
+      break;
+    }
     const evt = {
-      name: 'Behavior.Moth.Ransomware', severity: 'critical', category: 'ransomware', engine: 'Ransomware Shield',
-      details: [`${info.modified} protected files modified in seconds`, info.unknownExt ? `${info.unknownExt} files renamed to unusual extensions` : null, info.notes ? `${info.notes} ransom notes dropped` : null, suspect ? `Top disk writer: ${suspect.name} (PID ${suspect.pid})` : null].filter(Boolean),
+      name: 'Behavior.Moth.Ransomware', severity: 'critical', category: 'ransomware', engine: 'Ransomware Shield', confidence: 'high',
+      details: [`${info.enc} protected files were overwritten with encrypted content`, info.notes ? `${info.notes} ransom notes dropped` : null, suspect ? `Responsible process: ${suspect.name} (PID ${suspect.pid})` : 'Responsible process could not be identified'].filter(Boolean),
       path: info.sample[0] || 'Protected folders', file: null,
     };
     if (suspect && this.store.get('autoAction') !== 'report') {
-      const procs = await system.listProcesses();
-      const proc = procs.find((p) => p.pid === suspect.pid);
       await system.killProcess(suspect.pid);
       let action = 'process terminated';
-      if (proc && proc.path && fs.existsSync(proc.path)) {
-        try { await this.quarantine.add(proc.path, evt); action = 'terminated & quarantined'; } catch (_) { /* in use */ }
+      if (fs.existsSync(suspect.path)) {
+        try { await this.quarantine.add(suspect.path, evt); action = 'terminated & quarantined'; } catch (_) { /* in use */ }
       }
-      this.onThreat({ ...evt, file: proc && proc.path, source: 'Ransomware Shield', action, pid: suspect.pid });
+      this.onThreat({ ...evt, file: suspect.path, source: 'Ransomware Shield', action, pid: suspect.pid });
     } else {
       this.onThreat({ ...evt, source: 'Ransomware Shield', action: 'detected' });
     }
@@ -188,17 +253,22 @@ class Protection {
       const k = key(a);
       if (this.knownAutoruns.has(k)) continue;
       this.knownAutoruns.add(k);
-      let threats = [];
-      try { threats = (await this.call({ type: 'cmd', cmd: a.command, label: `Autorun: ${a.name}` })).threats.map((t) => ({ ...t, file: null, autorun: a })); } catch (_) { /* ignore */ }
+      const found = { threats: [], suspicious: [] };
+      try {
+        const c = await this.call({ type: 'cmd', cmd: a.command, label: `Autorun: ${a.name}` });
+        found.threats.push(...c.threats.map((t) => ({ ...t, file: null, autorun: a })));
+        found.suspicious.push(...c.suspicious);
+      } catch (_) { /* ignore */ }
       if (a.path && fs.existsSync(a.path) && !this.isExcluded(a.path)) {
-        try { const r = await this.call({ type: 'file', path: a.path }); threats.push(...r.threats.map((t) => ({ ...t, file: a.path }))); } catch (_) { /* ignore */ }
+        try { const r = await this.call({ type: 'file', path: a.path }); found.threats.push(...r.threats); found.suspicious.push(...r.suspicious); } catch (_) { /* ignore */ }
       }
-      if (threats.length) await this.handleThreats(threats, 'Startup Guard');
-      else this.onEvent({ level: 'info', title: 'New startup program', message: `"${a.name}" was added to Windows startup (${a.command}). It was scanned and looks clean.` });
+      if (found.threats.length || found.suspicious.length) await this.handleDetections(found, 'Startup Guard');
+      else this.onEvent({ level: 'info', title: 'New startup program', message: `"${a.name}" was added to startup (${a.command}). It was scanned and looks clean.` });
     }
   }
 
   // ---------- Process guard ----------
+  // Acts only on rule matches (conclusive malicious command lines / known malware binaries).
   async checkProcesses(initial) {
     let procs;
     try { procs = await system.listProcesses(); } catch (_) { return; }
@@ -207,14 +277,18 @@ class Protection {
       alive.add(p.pid);
       if (this.knownPids.has(p.pid)) continue;
       this.knownPids.add(p.pid);
-      if (p.pid === process.pid) continue;
-      let threats = [];
-      try { threats = (await this.call({ type: 'cmd', cmd: p.cmd, label: `Process ${p.name} (PID ${p.pid})` })).threats.map((t) => ({ ...t, file: null, processPath: p.path })); } catch (_) { /* ignore */ }
-      if (!threats.length && p.path && !initial && !this.isExcluded(p.path) && !this.recentlyScanned.has(p.path)) {
+      if (system.isCriticalProcess(p.name, p.pid) || (p.path && this.isExcluded(p.path))) continue;
+      const found = { threats: [], suspicious: [] };
+      try {
+        const c = await this.call({ type: 'cmd', cmd: p.cmd, label: `Process ${p.name} (PID ${p.pid})` });
+        found.threats.push(...c.threats.map((t) => ({ ...t, file: null, processPath: p.path })));
+        found.suspicious.push(...c.suspicious);
+      } catch (_) { /* ignore */ }
+      if (!found.threats.length && p.path && !initial && !this.recentlyScanned.has(p.path)) {
         this.recentlyScanned.set(p.path, Date.now());
-        try { const r = await this.call({ type: 'file', path: p.path }); threats = r.threats.filter((t) => t.engine !== 'Heuristics').map((t) => ({ ...t, file: p.path })); } catch (_) { /* ignore */ }
+        try { const r = await this.call({ type: 'file', path: p.path }); found.threats.push(...r.threats); } catch (_) { /* ignore */ }
       }
-      if (threats.length) await this.handleThreats(threats, 'Process Guard', { pid: p.pid });
+      if (found.threats.length || found.suspicious.length) await this.handleDetections(found, 'Process Guard', { pid: p.pid, name: p.name });
     }
     for (const pid of this.knownPids) if (!alive.has(pid)) this.knownPids.delete(pid);
   }

@@ -136,7 +136,7 @@ PAGES.protection = () => {
       ${feat('lock', 'Ransomware Shield', 'Watches Documents, Pictures, Desktop, Videos and Music for mass-encryption behavior and stops the offending process.', 'ransomwareShield')}
       ${feat('rocket', 'Startup Guard', 'Monitors registry Run keys and startup folders. New autostart entries are scanned and malicious ones removed.', 'startupGuard')}
       ${feat('activity', 'Process Guard', 'Inspects each new process and its command line to stop fileless attacks such as encoded PowerShell and LOLBin abuse.', 'processGuard')}
-      ${feat('brain', 'Advanced Heuristics', 'Static behavior analysis of executables, scripts and documents finds new, never-seen-before malware.', null, `<div class="seg">${['low', 'normal', 'aggressive'].map((l) => `<button class="${s.sensitivity === l ? 'active' : ''}" data-action="set" data-key="sensitivity" data-arg="${l}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`)}
+      ${feat('brain', 'Advanced Heuristics', 'Spots never-seen-before threats by their traits. Findings are reported for review and never removed automatically, so legitimate software is never touched.', null, `<div class="seg">${['low', 'normal', 'aggressive'].map((l) => `<button class="${s.sensitivity === l ? 'active' : ''}" data-action="set" data-key="sensitivity" data-arg="${l}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`)}
       ${feat('box', 'Quarantine', 'Detected files are encrypted and isolated so they can never run. Restore them if needed.', null, `<button class="btn sm" data-action="nav" data-arg="quarantine">Open</button><span class="pill">${S.quarantine.length} items</span>`)}
       ${feat('ban', 'Exceptions', 'Files and folders you trust are skipped by all scans and real-time protection.', null, `<button class="btn sm" data-action="settings-tab" data-arg="exclusions">Manage</button><span class="pill">${(s.exclusions || []).length} items</span>`)}
       ${feat('refresh', 'Threat Intelligence', 'Moth rules and a live malware hash feed (abuse.ch MalwareBazaar) are refreshed every few hours.', null, `<button class="btn sm" data-action="update-defs" ${S.defsUpdating ? 'disabled' : ''}>${S.defsUpdating ? 'Updating…' : 'Update now'}</button><span class="pill">${ago(s.lastDefsUpdate || S.defs.date)}</span>`)}
@@ -235,7 +235,7 @@ function updateScanDom() {
 }
 
 function scanResult() {
-  const { summary, threats, suspicious } = S.scanResult;
+  const { summary, threats, suspicious, cleared } = S.scanResult;
   const open = threats.filter((t) => t.status === 'unresolved');
   const cls = !threats.length ? 'clean' : open.length ? 'bad' : 'fixed';
   const title = !threats.length ? (summary.stopped ? 'Scan stopped — no threats found so far' : 'No threats found') : open.length ? `${open.length} threat${open.length > 1 ? 's' : ''} require${open.length > 1 ? '' : 's'} action` : `${threats.length} threat${threats.length > 1 ? 's' : ''} neutralized`;
@@ -244,17 +244,21 @@ function scanResult() {
     <div class="page-head"><div><h1>${esc(summary.label)} results</h1><p>${num(summary.scanned)} items · ${bytes(summary.bytes)} analyzed in ${dur(summary.duration)}</p></div></div>
     <div class="result-banner ${cls}">
       <div class="big">${icon(cls === 'clean' ? 'check' : cls === 'bad' ? 'alert' : 'shieldCheck')}</div>
-      <div><h2>${title}</h2><p>${cls === 'clean' ? 'Your device is clean. Nice.' : cls === 'fixed' ? 'All detected threats were quarantined or removed automatically.' : 'Choose what to do with the items below.'}</p></div>
+      <div><h2>${title}</h2><p>${cls === 'clean' ? `Your device is clean.${cleared && cleared.length ? ` ${cleared.length} detection${cleared.length > 1 ? 's were' : ' was'} verified as legitimate software.` : ''}` : cls === 'fixed' ? 'All detected threats were quarantined or removed automatically.' : 'Choose what to do with the items below.'}</p></div>
       <div class="btns">${open.some((t) => t.file) ? '<button class="btn primary" data-action="resolve-all">Quarantine all</button>' : ''}<button class="btn" data-action="scan-close">Done</button></div>
     </div>
     ${threats.length ? `<div class="list"><table class="tbl"><thead><tr><th>Threat</th><th>Location</th><th>Status</th><th></th></tr></thead><tbody>
       ${threats.map((t, i) => `<tr><td><div class="threat-name">${esc(t.name)} ${sevPill(t.severity)}</div><div class="threat-details">${esc(t.engine)} · ${esc((t.details || []).slice(0, 3).join(' · '))}</div></td>
         <td class="path">${esc(t.path)}</td>
-        <td>${t.status === 'unresolved' ? '<span class="pill high">Action needed</span>' : `<span class="pill ok">${esc(t.status)}</span>`}${t.error ? `<div class="threat-details">${esc(t.error)}</div>` : ''}</td>
+        <td>${t.status === 'unresolved' ? `<span class="pill ${t.category === 'pua' ? 'medium' : 'high'}">${t.category === 'pua' ? 'Your decision' : 'Action needed'}</span>` : `<span class="pill ok">${esc(t.status)}</span>`}${t.error ? `<div class="threat-details">${esc(t.error)}</div>` : ''}</td>
         <td><div class="actions">${actionable(t) ? `${t.file ? `<button class="btn sm primary" data-action="threat" data-arg="quarantine" data-i="${i}">Quarantine</button><button class="btn sm" data-action="threat" data-arg="delete" data-i="${i}">Delete</button>` : ''}${t.pid ? `<button class="btn sm danger" data-action="threat" data-arg="kill" data-i="${i}">Kill process</button>` : ''}${t.file ? `<button class="btn sm ghost" data-action="threat" data-arg="exclude" data-i="${i}" title="Add to exceptions">Trust</button>` : ''}<button class="btn sm ghost" data-action="threat" data-arg="ignore" data-i="${i}">Ignore</button>` : ''}</div></td></tr>`).join('')}
     </tbody></table></div>` : ''}
-    ${suspicious && suspicious.length ? `<div class="section-title">Suspicious items (${suspicious.length}) <a data-action="toggle-susp">${S.showSuspicious ? 'Hide' : 'Show'}</a></div>
-      ${S.showSuspicious ? `<div class="list">${suspicious.slice(0, 100).map((x) => `<div class="list-item"><div class="ico warn">${icon('eye')}</div><div class="main"><b>${esc(x.path)}</b><span>Score ${x.score} · ${esc(x.details.join(' · '))}</span></div><button class="btn sm" data-action="reveal" data-arg="${esc(x.path)}">Show</button></div>`).join('')}</div>` : '<p style="color:var(--muted);margin:0">These files show some unusual traits but were not classified as malicious. No action was taken.</p>'}` : ''}
+    ${suspicious && suspicious.length ? `<div class="section-title">Suspicious — reported only (${suspicious.length})${suspicious.length > 5 ? ` <a data-action="toggle-susp">${S.showSuspicious ? 'Hide' : 'Show all'}</a>` : ''}</div>
+      <p style="color:var(--muted);margin:-4px 0 12px">These items have unusual traits but no conclusive evidence of malware, so Moth Defender has not touched them. Review them only if you don't recognise them.</p>
+      <div class="list">${suspicious.slice(0, S.showSuspicious ? 200 : 5).map((x, i) => `<div class="list-item"><div class="ico warn">${icon('eye')}</div><div class="main"><b>${esc(x.path)}</b><span>${esc(x.name || 'Suspicious')} · ${esc((x.details || []).slice(0, 4).join(' · '))}</span></div>
+        <div class="actions" style="display:flex;gap:6px">${x.file && x.status !== 'done' ? `<button class="btn sm" data-action="susp" data-arg="quarantine" data-i="${i}">Quarantine</button><button class="btn sm ghost" data-action="susp" data-arg="exclude" data-i="${i}">Trust</button><button class="btn sm ghost" data-action="reveal" data-arg="${esc(x.file)}">Show</button>` : x.status === 'done' ? `<span class="pill ok">${esc(x.result)}</span>` : ''}</div></div>`).join('')}</div>` : ''}
+    ${cleared && cleared.length ? `<div class="section-title">Verified safe (${cleared.length})</div>
+      <div class="list">${cleared.slice(0, 20).map((c) => `<div class="list-item"><div class="ico success">${icon('shieldCheck')}</div><div class="main"><b>${esc(c.path)}</b><span>Matched ${esc(c.name)}, but cleared: ${esc(c.reason)}</span></div></div>`).join('')}</div>` : ''}
   </div>`;
 }
 
@@ -290,7 +294,8 @@ PAGES.settings = () => {
   </div>`;
   else if (t === 'antivirus') body = `<div class="list">
     ${row('Automatic action on threats', 'What to do when a threat is found (applies to scans and real-time protection).', sel('autoAction', [['quarantine', 'Quarantine (recommended)'], ['delete', 'Delete permanently'], ['report', 'Only report']], s.autoAction))}
-    ${row('Heuristic sensitivity', 'Aggressive finds more unknown malware but may flag more legitimate tools.', sel('sensitivity', [['low', 'Low'], ['normal', 'Normal (recommended)'], ['aggressive', 'Aggressive']], s.sensitivity))}
+    ${row('Heuristic reporting', 'How many unconfirmed "suspicious" items to list. Heuristic findings are only reported — never removed automatically.', sel('sensitivity', [['low', 'Fewer reports'], ['normal', 'Normal (recommended)'], ['aggressive', 'More reports']], s.sensitivity))}
+    ${row('False-positive protection (cloud)', 'Before acting, check detected files against a database of known legitimate software (NIST NSRL via CIRCL). Only the file hash is sent, never the file.', toggle('cloudCheck', s.cloudCheck))}
     ${row('Smart scan', 'Full scans focus on file types that can contain malware. Turn off to scan every file.', toggle('smartScan', s.smartScan))}
     ${row('Scan inside archives', 'Unpack ZIP archives and Office documents to look for hidden threats.', toggle('scanArchives', s.scanArchives))}
     ${row('Real-time: scan all file types', 'By default only risky file types are scanned on-access.', toggle('realtimeAllFiles', s.realtimeAllFiles))}
@@ -346,6 +351,12 @@ const ACTIONS = {
   'scan-stop': async () => { if (await confirmBox('Stop scan?', 'The scan will stop and you will see the results found so far.', 'Stop scan', true)) api.invoke('scan:stop'); },
   'scan-close': () => { S.scanResult = null; render(); },
   'toggle-susp': () => { S.showSuspicious = !S.showSuspicious; render(); },
+  susp: async (el) => {
+    const x = S.scanResult.suspicious[+el.dataset.i];
+    const r = await api.invoke('threat:action', { action: el.dataset.arg, threat: { ...x, severity: 'low', name: x.name || 'Suspicious' } });
+    if (r.ok) { x.status = 'done'; x.result = r.status; toast('success', `Item ${r.status}`, x.file); refreshLists(); } else toast('warn', 'Action failed', r.error);
+    render();
+  },
   reveal: (el) => api.invoke('app:reveal', el.dataset.arg),
   threat: async (el) => {
     const t = S.scanResult.threats[+el.dataset.i];

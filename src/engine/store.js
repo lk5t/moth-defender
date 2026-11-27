@@ -8,6 +8,7 @@ const DEFAULTS = {
   startupGuard: true,
   processGuard: true,
   scanArchives: true,
+  cloudCheck: true,
   smartScan: true,
   sensitivity: 'normal',
   autoAction: 'quarantine',
