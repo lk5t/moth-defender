@@ -4,6 +4,7 @@ const api = window.moth;
 const S = {
   page: 'dashboard', settings: {}, defs: {}, events: [], history: [], quarantine: [], version: '', update: {}, platform: '',
   scan: null, scanResult: null, defsUpdating: false, settingsTab: 'general', notifFilter: 'all', rtStats: {}, showSuspicious: false,
+  connected: true, mode: 'local', web: {}, vault: {}, vuln: null, vaultFiles: null, appUpdating: {},
 };
 
 // ------------------------------------------------------------ helpers
@@ -19,7 +20,7 @@ function ago(d) {
   if (s < 86400 * 7) return `${Math.floor(s / 86400)} day${s >= 172800 ? 's' : ''} ago`;
   return new Date(d).toLocaleDateString();
 }
-const sevPill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const sevPill = (s) => `<span class="pill cap ${esc(s)}">${esc(s)}</span>`;
 const toggle = (key, on) => `<label class="toggle"><input type="checkbox" data-setting="${key}" ${on ? 'checked' : ''}><span></span></label>`;
 const unread = () => S.events.filter((e) => !e.read).length;
 
@@ -27,9 +28,10 @@ function status() {
   const st = S.settings;
   const openThreats = S.events.filter((e) => e.level === 'threat' && !e.resolved).length;
   const defsAge = S.settings.lastDefsUpdate ? (Date.now() - new Date(S.settings.lastDefsUpdate)) / 86400000 : 0;
+  if (!S.connected) return { level: 'danger', title: 'Protection service stopped', text: 'The Moth Defender service is not running, so your device is not protected. It normally restarts by itself within seconds.', fix: null };
   if (!st.realtime) return { level: 'danger', title: 'You are at risk', text: 'Real-time protection is turned off. Malware can run on your device without being stopped.', fix: { label: 'Turn on protection', action: 'enable-realtime' } };
   if (openThreats) return { level: 'warn', title: 'Attention needed', text: `${openThreats} security event${openThreats > 1 ? 's' : ''} need${openThreats > 1 ? '' : 's'} your review.`, fix: { label: 'Review issues', action: 'nav', arg: 'notifications' } };
-  const off = [['ransomwareShield', 'Ransomware Shield'], ['startupGuard', 'Startup Guard'], ['processGuard', 'Process Guard']].filter(([k]) => !st[k]).map(([, n]) => n);
+  const off = [['ransomwareShield', 'Ransomware Shield'], ['startupGuard', 'Startup Guard'], ['processGuard', 'Process Guard'], ['amsiProtection', 'Script Protection']].filter(([k]) => !st[k]).map(([, n]) => n);
   if (off.length) return { level: 'warn', title: 'Protection is reduced', text: `${off.join(', ')} ${off.length > 1 ? 'are' : 'is'} turned off.`, fix: { label: 'Turn on all', action: 'enable-all' } };
   if (defsAge > 3) return { level: 'warn', title: 'Definitions are out of date', text: `Threat definitions were last updated ${ago(S.settings.lastDefsUpdate || S.defs.date)}.`, fix: { label: 'Update now', action: 'update-defs' } };
   return { level: 'safe', title: 'You are protected', text: 'Moth Defender is actively guarding your files, processes and startup against threats.' };
@@ -55,14 +57,14 @@ function confirmBox(title, text, okLabel = 'Confirm', danger = false) {
 // ------------------------------------------------------------ sidebar
 const NAV = [
   ['dashboard', 'Dashboard', 'home'], ['protection', 'Protection', 'shield'], ['scan', 'Scans', 'radar'],
-  ['quarantine', 'Quarantine', 'box'], ['notifications', 'Notifications', 'bell'], ['settings', 'Settings', 'gear'],
+  ['vulnerabilities', 'Vulnerabilities', 'wrench'], ['quarantine', 'Quarantine', 'box'], ['notifications', 'Notifications', 'bell'], ['settings', 'Settings', 'gear'],
 ];
 function renderSidebar() {
   const d = S.defs || {};
   const badge = unread();
   $('#sidebar').innerHTML = `
     <div class="side-brand"><span class="logo">${MOTH_LOGO('sb')}</span><div class="name">Moth Defender<small>Total Security</small></div></div>
-    <div class="nav">${NAV.map(([id, label, ic]) => `<button class="${S.page === id ? 'active' : ''}" data-action="nav" data-arg="${id}">${icon(ic)}${label}${id === 'notifications' && badge ? `<span class="badge">${badge > 99 ? '99+' : badge}</span>` : ''}${id === 'scan' && S.scan ? '<span class="badge" style="background:var(--accent)">•</span>' : ''}</button>`).join('')}</div>
+    <div class="nav">${NAV.map(([id, label, ic]) => `<button class="${S.page === id || (id === 'protection' && S.page === 'safefiles') ? 'active' : ''}" data-action="nav" data-arg="${id}">${icon(ic)}${label}${id === 'notifications' && badge ? `<span class="badge">${badge > 99 ? '99+' : badge}</span>` : ''}${id === 'scan' && S.scan ? '<span class="badge" style="background:var(--accent)">•</span>' : ''}</button>`).join('')}</div>
     <div class="side-foot"><div class="defs-card">
       <div class="row"><span class="dot ${S.defsUpdating ? 'spin' : ''}"></span>${S.defsUpdating ? 'Updating definitions…' : 'Definitions up to date'}</div>
       <div>${num(d.signatures)} signatures · ${num(d.rules)} rules</div>
@@ -79,6 +81,7 @@ PAGES.dashboard = () => {
   const orbIcon = st.level === 'safe' ? 'shieldCheck' : st.level === 'warn' ? 'shieldAlert' : 'shieldOff';
   const blocked = S.events.filter((e) => e.level === 'threat').length;
   return `<div class="page">
+    ${!S.connected ? `<div class="result-banner bad" style="margin-bottom:16px"><div class="big">${icon('alert')}</div><div><h2>Protection service is not running</h2><p>Reconnecting automatically… If this persists, restart your PC or reinstall Moth Defender.</p></div></div>` : ''}
     <div class="hero ${st.level}">
       <div class="status-orb"><div class="ring"></div><div class="ring r2"></div><div class="core">${icon(orbIcon)}</div></div>
       <div class="hero-text">
@@ -108,7 +111,9 @@ PAGES.dashboard = () => {
       ${moduleRow('shield', 'Real-time Protection', 'On-access scanning of new and changed files', 'realtime')}
       ${moduleRow('lock', 'Ransomware Shield', 'Detects mass encryption in your personal folders', 'ransomwareShield')}
       ${moduleRow('rocket', 'Startup Guard', 'Inspects every new program added to startup', 'startupGuard')}
-      ${moduleRow('activity', 'Process Guard', 'Blocks malicious processes and command lines', 'processGuard')}
+      ${moduleRow('activity', 'Process Guard', 'Checks every program the moment it starts', 'processGuard')}
+      ${moduleRow('code', 'Script Protection', 'Scans PowerShell, VBScript and macros before they run', 'amsiProtection')}
+      ${moduleRow('globe', 'Web Protection', S.web.active ? `Blocking ${num(S.web.count)} malware sites` : (S.web.reason || 'Blocks known malware download sites'), 'webProtection')}
     </div>
 
     <div class="section-title">Recent activity <a data-action="nav" data-arg="notifications">View all</a></div>
@@ -127,15 +132,21 @@ function eventList(events) {
 
 PAGES.protection = () => {
   const s = S.settings;
-  const feat = (ic, title, text, key, extra = '') => `<div class="feature ${key ? (s[key] ? 'on' : 'off') : ''}"><div class="top"><div class="ico">${icon(ic)}</div><div><h3>${title}</h3>${key ? `<div class="state">${s[key] ? 'On' : 'Off'}</div>` : ''}</div>${key ? toggle(key, s[key]) : ''}</div><p>${text}</p>${extra ? `<div class="foot">${extra}</div>` : ''}</div>`;
+  // A module that is switched on but cannot run (e.g. web protection without the service) must not claim to be on.
+  const idle = (key) => key === 'webProtection' && s[key] && !S.web.active;
+  const feat = (ic, title, text, key, extra = '') => `<div class="feature ${key ? (idle(key) ? '' : s[key] ? 'on' : 'off') : ''}"><div class="top"><div class="ico">${icon(ic)}</div><div><h3>${title}</h3>${key ? `<div class="state">${idle(key) ? 'On · not active yet' : s[key] ? 'On' : 'Off'}</div>` : ''}</div>${key ? toggle(key, s[key]) : ''}</div><p>${text}</p>${extra ? `<div class="foot">${extra}</div>` : ''}</div>`;
   return `<div class="page">
     <div class="page-head"><div><h1>Protection</h1><p>Multi-layer defense: signatures, behavioral rules, heuristics and real-time guards.</p></div></div>
     <div class="grid g3">
       ${feat('radar', 'Antivirus', 'Run on-demand scans of your whole system, specific folders or running processes.', null, `<button class="btn sm primary" data-action="nav" data-arg="scan">Open</button><span class="pill">${S.history.length} scans</span>`)}
+      ${feat('wrench', 'Vulnerability Scan', 'Finds outdated apps, missing Windows updates and risky settings that attackers exploit.', null, `<button class="btn sm" data-action="nav" data-arg="vulnerabilities">Open</button>`)}
       ${feat('shield', 'Real-time Protection', 'Every file that lands in Downloads, Desktop, Documents, Temp or Startup is scanned the moment it is written.', 'realtime')}
       ${feat('lock', 'Ransomware Shield', 'Watches Documents, Pictures, Desktop, Videos and Music for mass-encryption behavior and stops the offending process.', 'ransomwareShield')}
       ${feat('rocket', 'Startup Guard', 'Monitors registry Run keys and startup folders. New autostart entries are scanned and malicious ones removed.', 'startupGuard')}
-      ${feat('activity', 'Process Guard', 'Inspects each new process and its command line to stop fileless attacks such as encoded PowerShell and LOLBin abuse.', 'processGuard')}
+      ${feat('activity', 'Process Guard', 'Inspects every process the instant it starts, including decoded PowerShell, to stop fileless attacks and LOLBin abuse.', 'processGuard')}
+      ${feat('code', 'Script Protection', 'Windows hands every PowerShell, VBScript/JScript and Office macro script to Moth Defender after de-obfuscation and before it runs (AMSI).', 'amsiProtection')}
+      ${feat('archive', 'Ransomware Remediation', 'Keeps protected backups of your documents. If ransomware strikes, encrypted files are restored automatically.', 'ransomwareRemediation', `<button class="btn sm" data-action="nav" data-arg="safefiles">Safe Files</button><span class="pill">${num(S.vault.files)} files · ${bytes(S.vault.bytes)}</span>`)}
+      ${feat('globe', 'Web Protection', 'Blocks connections to known malware download sites. Popular and shared sites are never blocked.', 'webProtection', `<span class="pill ${S.web.active ? 'ok' : ''}">${S.web.active ? `${num(S.web.count)} sites blocked` : esc(S.web.reason || 'Inactive')}</span>`)}
       ${feat('brain', 'Advanced Heuristics', 'Spots never-seen-before threats by their traits. Findings are reported for review and never removed automatically, so legitimate software is never touched.', null, `<div class="seg">${['low', 'normal', 'aggressive'].map((l) => `<button class="${s.sensitivity === l ? 'active' : ''}" data-action="set" data-key="sensitivity" data-arg="${l}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`)}
       ${feat('box', 'Quarantine', 'Detected files are encrypted and isolated so they can never run. Restore them if needed.', null, `<button class="btn sm" data-action="nav" data-arg="quarantine">Open</button><span class="pill">${S.quarantine.length} items</span>`)}
       ${feat('ban', 'Exceptions', 'Files and folders you trust are skipped by all scans and real-time protection.', null, `<button class="btn sm" data-action="settings-tab" data-arg="exclusions">Manage</button><span class="pill">${(s.exclusions || []).length} items</span>`)}
@@ -299,6 +310,7 @@ PAGES.settings = () => {
     ${row('Smart scan', 'Full scans focus on file types that can contain malware. Turn off to scan every file.', toggle('smartScan', s.smartScan))}
     ${row('Scan inside archives', 'Unpack ZIP archives and Office documents to look for hidden threats.', toggle('scanArchives', s.scanArchives))}
     ${row('Real-time: scan all file types', 'By default only risky file types are scanned on-access.', toggle('realtimeAllFiles', s.realtimeAllFiles))}
+    ${row('Safe Files storage limit', 'Maximum disk space for ransomware-remediation backups. Oldest versions are removed first.', sel('vaultCapGB', [[1, '1 GB'], [5, '5 GB'], [10, '10 GB'], [25, '25 GB'], [50, '50 GB']], s.vaultCapGB || 5))}
   </div>`;
   else if (t === 'schedule') body = `<div class="list">
     ${row('Scheduled scan', 'Run a scan automatically in the background.', `<label class="toggle"><input type="checkbox" data-schedule="enabled" ${s.schedule.enabled ? 'checked' : ''}><span></span></label>`)}
@@ -317,13 +329,52 @@ PAGES.settings = () => {
       <div class="card update-box" style="margin-bottom:14px"><div class="ico">${icon('layers')}</div><div style="flex:1"><b style="font-size:16px">Threat definitions v${esc(S.defs.version)}</b><div style="color:var(--muted);font-size:13px">${num(S.defs.signatures)} signatures (${num(S.defs.feed)} from live feed) · ${num(S.defs.rules)} detection rules · updated ${ago(s.lastDefsUpdate || S.defs.date)}</div></div>
       <button class="btn" data-action="update-defs" ${S.defsUpdating ? 'disabled' : ''}>${S.defsUpdating ? 'Updating…' : 'Update now'}</button></div>
       <div class="list">${row('Update Moth Defender automatically', 'New versions download in the background and install on restart.', toggle('autoUpdateApp', s.autoUpdateApp))}${row('Update threat definitions automatically', 'Checks for new signatures every 3 hours.', toggle('autoUpdateDefs', s.autoUpdateDefs))}</div>`;
-  } else if (t === 'about') body = `<div class="card" style="display:flex;gap:22px;align-items:center"><div style="width:84px;height:84px">${MOTH_LOGO('ab')}</div><div><h2 style="margin:0">Moth Defender</h2><div style="color:var(--muted)">Version ${esc(S.version)} · Definitions v${esc(S.defs.version)}</div>
-    <p style="color:var(--muted);max-width:560px">Layered protection: SHA-256 signature matching against curated and live threat-intel hashes, YARA-style Moth rules, static heuristics for executables, scripts and Office documents, archive unpacking, and real-time file, process, startup and ransomware guards.</p>
+  } else if (t === 'about') body = `<div class="card" style="display:flex;gap:22px;align-items:center"><div style="width:84px;height:84px">${MOTH_LOGO('ab')}</div><div><h2 style="margin:0">Moth Defender</h2><div style="color:var(--muted)">Version ${esc(S.version)} · Definitions v${esc(S.defs.version)} · ${S.mode === 'service' ? 'Protection service (SYSTEM)' : 'In-app engine'}</div>
+    <p style="color:var(--muted);max-width:560px">A protection service running as SYSTEM: signature, rule and heuristic engines, AMSI script scanning, instant process inspection, real-time file and startup guards, ransomware detection with automatic file remediation, web protection and vulnerability assessment, all governed by a strict false-positive policy.</p>
     <button class="btn sm" data-action="open-url" data-arg="https://github.com/lk5t/moth-defender">GitHub</button> <button class="btn sm" data-action="open-url" data-arg="https://github.com/lk5t/moth-defender/releases">Release notes</button></div></div>`;
   return `<div class="page">
     <div class="page-head"><div><h1>Settings</h1><p>Configure how Moth Defender protects your device.</p></div></div>
     <div class="settings-nav">${[['general', 'General'], ['antivirus', 'Antivirus'], ['schedule', 'Schedule'], ['exclusions', 'Exceptions'], ['updates', 'Updates'], ['about', 'About']].map(([k, l]) => `<button class="${t === k ? 'active' : ''}" data-action="settings-tab" data-arg="${k}">${l}</button>`).join('')}</div>
     ${body}
+  </div>`;
+};
+
+PAGES.vulnerabilities = () => {
+  const v = S.vuln;
+  const sevIcon = { high: 'alert', medium: 'alert', low: 'info' };
+  const head = `<div class="page-head"><div><h1>Vulnerabilities</h1><p>Outdated software, missing Windows updates and weak settings that attackers exploit.</p></div>
+    <button class="btn primary" data-action="vuln-scan" ${v && v.running ? 'disabled' : ''}>${icon(v && v.running ? 'refresh' : 'radar', v && v.running ? 'spinning' : '')}${v && v.running ? 'Scanning…' : v ? 'Scan again' : 'Scan now'}</button></div>`;
+  if (!v) return `<div class="page">${head}<div class="list"><div class="empty">${icon('wrench')}<div>Run a scan to check your PC for security weaknesses. It takes about a minute.</div></div></div></div>`;
+  if (v.running) return `<div class="page">${head}<div class="list"><div class="empty">${icon('refresh', 'spinning')}<div>Checking installed apps, Windows Update and security settings…</div></div></div></div>`;
+  if (!v.supported) return `<div class="page">${head}<div class="list"><div class="empty">${icon('info')}<div>Vulnerability scanning is available on Windows.</div></div></div></div>`;
+  const issues = v.items.filter((i) => i.id !== 'apps');
+  return `<div class="page">${head}
+    <div class="result-banner ${v.items.length ? (v.items.some((i) => i.severity === 'high') ? 'bad' : 'fixed') : 'clean'}">
+      <div class="big">${icon(v.items.length ? 'alert' : 'check')}</div>
+      <div><h2>${v.items.length ? `${v.items.length} weakness${v.items.length > 1 ? 'es' : ''} found` : 'No vulnerabilities found'}</h2><p>Checked ${ago(v.date).toLowerCase()}.</p></div>
+    </div>
+    ${issues.length ? `<div class="section-title">Security settings</div><div class="list">${issues.map((i) => `<div class="list-item"><div class="ico ${i.severity === 'low' ? 'info' : i.severity === 'medium' ? 'warn' : 'threat'}">${icon(sevIcon[i.severity])}</div><div class="main"><b>${esc(i.title)}</b><span>${esc(i.detail)}</span></div>${sevPill(i.severity)}${i.fix && i.fix.type === 'open' ? `<button class="btn sm" data-action="open-url" data-arg="${esc(i.fix.arg)}">Fix</button>` : ''}</div>`).join('')}</div>` : ''}
+    ${v.apps.length ? `<div class="section-title">Outdated apps (${v.apps.length}) <a data-action="vuln-update-all">Update all</a></div>
+      <div class="list"><table class="tbl"><thead><tr><th>App</th><th>Installed</th><th>Available</th><th></th></tr></thead><tbody>
+      ${v.apps.map((a) => { const u = S.appUpdating[a.id]; return `<tr><td><b>${esc(a.name)}</b><div class="threat-details">${esc(a.id)}</div></td><td>${esc(a.version)}</td><td>${esc(a.available)}</td><td><div class="actions">${u === 'busy' ? `<span class="pill">${icon('refresh', 'spinning')}Updating…</span>` : u === 'done' ? '<span class="pill ok">Updated</span>' : u === 'failed' ? '<span class="pill high">Failed</span>' : `<button class="btn sm primary" data-action="vuln-update" data-arg="${esc(a.id)}">Update</button>`}</div></td></tr>`; }).join('')}
+      </tbody></table></div>` : ''}
+  </div>`;
+};
+
+PAGES.safefiles = () => {
+  const vf = S.vaultFiles;
+  if (!vf) { api.invoke('vault:list').then((r) => { S.vaultFiles = r; render(); }).catch(() => {}); }
+  const st = (vf && vf.stats) || S.vault || {};
+  return `<div class="page">
+    <div class="page-head"><div><h1>Safe Files</h1><p>Protected backups of your documents, kept by Ransomware Remediation. Ransomware running on your account cannot reach them.</p></div></div>
+    <div class="grid g3" style="margin-bottom:16px">
+      <div class="stat"><small>Files protected</small><b>${num(st.files)}</b></div>
+      <div class="stat"><small>Backup size</small><b>${bytes(st.bytes)}</b></div>
+      <div class="stat"><small>Storage limit</small><b>${bytes(st.capBytes)}</b></div>
+    </div>
+    ${!vf ? `<div class="list"><div class="empty">${icon('refresh', 'spinning')}<div>Loading…</div></div></div>` : vf.files.length ? `<div class="list"><table class="tbl"><thead><tr><th>File</th><th>Versions</th><th>Last backup</th><th></th></tr></thead><tbody>
+      ${vf.files.slice(0, 300).map((f, i) => `<tr><td class="path" style="color:var(--text)">${esc(f.path)}</td><td>${f.versions.length}</td><td>${ago(f.versions[0].date)}</td><td><div class="actions"><button class="btn sm" data-action="vault-restore" data-i="${i}">${icon('undo')}Restore copy</button></div></td></tr>`).join('')}
+    </tbody></table></div>` : `<div class="list"><div class="empty">${icon('archive')}<div>No backups yet. Documents in Documents, Desktop, Pictures, Videos and Music are backed up automatically.</div></div></div>`}
   </div>`;
 };
 
@@ -334,7 +385,7 @@ function render() {
   c.innerHTML = (PAGES[S.page] || PAGES.dashboard)();
   c.scrollTop = top;
 }
-function nav(page) { if (S.page !== page) { S.page = page; $('#content').scrollTop = 0; } render(); if (page === 'notifications') setTimeout(async () => { S.events = await api.invoke('events:read'); renderSidebar(); }, 1500); }
+function nav(page) { if (page === 'safefiles') S.vaultFiles = null; if (S.page !== page) { S.page = page; $('#content').scrollTop = 0; } render(); if (page === 'notifications') setTimeout(async () => { S.events = await api.invoke('events:read'); renderSidebar(); }, 1500); }
 
 // ------------------------------------------------------------ actions
 async function setSetting(patch) { S.settings = await api.invoke('settings:set', patch); render(); }
@@ -384,11 +435,22 @@ const ACTIONS = {
   'settings-tab': (el) => { S.settingsTab = el.dataset.arg; nav('settings'); },
   set: (el) => setSetting({ [el.dataset.key]: el.dataset.arg }),
   'enable-realtime': () => setSetting({ realtime: true }),
-  'enable-all': () => setSetting({ realtime: true, ransomwareShield: true, startupGuard: true, processGuard: true }),
+  'enable-all': () => setSetting({ realtime: true, ransomwareShield: true, startupGuard: true, processGuard: true, amsiProtection: true }),
   'update-defs': async () => { S.defsUpdating = true; render(); await api.invoke('defs:update'); },
   'check-update': async () => { S.update = await api.invoke('app:checkUpdate'); render(); },
   'install-update': () => api.invoke('app:installUpdate'),
   'open-url': (el) => api.invoke('app:openExternal', el.dataset.arg),
+  'vuln-scan': async () => { S.vuln = { running: true }; render(); try { S.vuln = await api.invoke('vuln:scan'); } catch (e) { S.vuln = null; toast('warn', 'Scan failed', e.message); } render(); },
+  'vuln-update': async (el) => {
+    const id = el.dataset.arg; S.appUpdating[id] = 'busy'; render();
+    const r = await api.invoke('vuln:update', id).catch(() => ({ ok: false }));
+    S.appUpdating[id] = r.ok ? 'done' : 'failed'; render();
+  },
+  'vuln-update-all': async () => { for (const a of (S.vuln.apps || [])) if (!S.appUpdating[a.id]) await ACTIONS['vuln-update']({ dataset: { arg: a.id } }); },
+  'vault-restore': async (el) => {
+    const f = S.vaultFiles.files[+el.dataset.i];
+    try { const to = await api.invoke('vault:restore', { path: f.path }); toast('success', 'Backup restored', to); } catch (e) { toast('warn', 'Restore failed', e.message); }
+  },
   'add-excl': async (el) => { const p = await api.invoke('pick', el.dataset.arg); if (p.length) setSetting({ exclusions: [...new Set([...(S.settings.exclusions || []), ...p])] }); },
   'rm-excl': (el) => { const ex = [...S.settings.exclusions]; ex.splice(+el.dataset.arg, 1); setSetting({ exclusions: ex }); },
 };
@@ -403,8 +465,9 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.setting) {
-    const v = el.type === 'checkbox' ? el.checked : el.value;
-    if (el.type === 'checkbox' && !v && ['realtime', 'ransomwareShield'].includes(el.dataset.setting)) {
+    let v = el.type === 'checkbox' ? el.checked : el.value;
+    if (el.dataset.setting === 'vaultCapGB') v = Number(v);
+    if (el.type === 'checkbox' && !v && ['realtime', 'ransomwareShield', 'amsiProtection', 'processGuard'].includes(el.dataset.setting)) {
       if (!(await confirmBox('Turn off protection?', 'Your device will be more vulnerable to threats while this is off.', 'Turn off', true))) { el.checked = true; return; }
     }
     setSetting({ [el.dataset.setting]: v });
@@ -425,7 +488,7 @@ document.addEventListener('drop', (e) => {
 
 async function refreshLists() {
   const st = await api.invoke('state');
-  Object.assign(S, { settings: st.settings, events: st.events, history: st.history, quarantine: st.quarantine, defs: st.defs, rtStats: st.rtStats || {} });
+  Object.assign(S, { settings: st.settings, events: st.events, history: st.history, quarantine: st.quarantine, defs: st.defs, rtStats: st.rtStats || {}, connected: st.connected !== false, web: st.web || {}, vault: st.vault || {} });
 }
 
 // ------------------------------------------------------------ live events
@@ -440,13 +503,16 @@ api.on('defs-status', (d) => { S.defsUpdating = d.status === 'updating'; if (d.i
 api.on('update-status', (u) => { S.update = u; if (S.page === 'settings') render(); });
 api.on('settings', (s) => { S.settings = s; if (!S.scan || S.page !== 'scan') render(); });
 api.on('navigate', (p) => nav(p));
+api.on('service', async (m) => { S.connected = m.connected; if (m.connected) await refreshLists(); render(); toast(m.connected ? 'success' : 'threat', m.connected ? 'Protection service reconnected' : 'Protection service stopped'); });
+api.on('vuln', (v) => { S.vuln = v; if (S.page === 'vulnerabilities') render(); });
 api.on('toast', (t) => toast(t.level, t.text));
 
 // ------------------------------------------------------------ boot
 (async () => {
   $('#tbLogo').innerHTML = MOTH_LOGO('tb');
   const st = await api.invoke('state');
-  Object.assign(S, { settings: st.settings, defs: st.defs, events: st.events, history: st.history, quarantine: st.quarantine, version: st.version, update: st.update, platform: st.platform, rtStats: st.rtStats || {} });
+  Object.assign(S, { settings: st.settings, defs: st.defs || {}, events: st.events || [], history: st.history || [], quarantine: st.quarantine || [], version: st.version, update: st.update, platform: st.platform, rtStats: st.rtStats || {},
+    connected: st.connected !== false, mode: st.mode, web: st.web || {}, vault: st.vault || {}, vuln: st.vuln });
   if (st.scan) { S.scan = { label: st.scan.label, stats: st.scan.stats, threats: st.scan.threats, paused: st.scan.paused }; S.page = 'scan'; }
   render();
   setInterval(() => { if (!S.scan && ['dashboard'].includes(S.page)) refreshLists().then(render); }, 30000);

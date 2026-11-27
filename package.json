@@ -1,7 +1,7 @@
 {
   "name": "moth-defender",
   "productName": "Moth Defender",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Moth Defender - next-gen antivirus for Windows",
   "main": "src/main/main.js",
   "author": "Moth Defender",
@@ -13,14 +13,14 @@
   "scripts": {
     "start": "electron .",
     "test": "node scripts/test-engine.js",
-    "dist": "electron-builder --win --x64",
-    "release": "electron-builder --win --x64 --publish always"
+    "dist": "node scripts/fetch-winsw.js && electron-builder --win --x64",
+    "release": "node scripts/fetch-winsw.js && electron-builder --win --x64 --publish always"
   },
   "dependencies": {
-    "chokidar": "^3.6.0",
     "electron-updater": "^6.3.9"
   },
   "devDependencies": {
+    "@electron/fuses": "^1.8.0",
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8"
   },
@@ -42,6 +42,13 @@
       {
         "from": "definitions",
         "to": "definitions"
+      },
+      {
+        "from": "build/amsi",
+        "to": "amsi",
+        "filter": [
+          "*.dll"
+        ]
       }
     ],
     "win": {
@@ -55,11 +62,14 @@
       ],
       "icon": "build/icon.png",
       "requestedExecutionLevel": "asInvoker",
-      "artifactName": "MothDefender-Setup-${version}.${ext}"
+      "artifactName": "MothDefender-Setup-${version}.${ext}",
+      "signExts": [
+        ".dll"
+      ]
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
@@ -77,6 +87,17 @@
     ],
     "asarUnpack": [
       "src/engine/**"
+    ],
+    "afterPack": "scripts/after-pack.js",
+    "extraFiles": [
+      {
+        "from": "build/service",
+        "to": ".",
+        "filter": [
+          "MothDefenderService.exe",
+          "MothDefenderService.xml"
+        ]
+      }
     ]
   }
 }

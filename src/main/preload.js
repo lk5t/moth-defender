@@ -1,7 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const CHANNELS = ['scan-started', 'scan-progress', 'scan-threat', 'scan-done', 'scan-error', 'event', 'rt-threat', 'defs-status', 'update-status', 'settings', 'navigate', 'toast', 'window-state'];
+const CHANNELS = ['status', 'service', 'vuln', 'scan-started', 'scan-progress', 'scan-threat', 'scan-done', 'scan-error', 'event', 'rt-threat', 'defs-status', 'update-status', 'settings', 'navigate', 'toast', 'window-state'];
 
 contextBridge.exposeInMainWorld('moth', {
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),

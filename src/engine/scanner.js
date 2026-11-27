@@ -112,6 +112,8 @@ class Scanner {
     const name = path.basename(displayPath.split(' > ').pop());
     const ext = path.extname(name).toLowerCase();
     const add = (t) => threats.push({ path: displayPath, sha256: hash, ...t });
+    // Remote false-positive allowlist overrides every engine.
+    if (hash && this.defs.allowHashes && this.defs.allowHashes.has(hash)) return { threats, suspicious };
 
     if (isEicar(buf)) {
       add({ name: 'EICAR-Test-File (not a virus)', severity: 'low', category: 'test', confidence: 'confirmed', engine: 'Signature', details: ['EICAR anti-malware test file'] });

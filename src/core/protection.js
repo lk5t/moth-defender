@@ -5,7 +5,7 @@
 const path = require('path');
 const fs = require('fs');
 const { Worker } = require('worker_threads');
-const chokidar = require('chokidar');
+const { watchTree } = require('../engine/watch');
 const system = require('../engine/system');
 const trust = require('../engine/trust');
 const { entropy } = require('../engine/pe');
@@ -28,7 +28,8 @@ const MAGIC = {
 };
 
 class Protection {
-  constructor({ store, quarantine, defsPaths, onThreat, onEvent, quarantineDir, alwaysExcluded }) {
+  constructor({ store, quarantine, defsPaths, onThreat, onEvent, quarantineDir, alwaysExcluded, vault }) {
+    this.vault = vault || null;
     this.store = store;
     this.quarantine = quarantine;
     this.defsPaths = defsPaths;
@@ -95,7 +96,7 @@ class Protection {
     this.timers.forEach(clearInterval);
     this.timers = [];
     if (s.startupGuard) { this.checkAutoruns(); this.timers.push(setInterval(() => this.checkAutoruns(), 45000)); }
-    if (s.processGuard) { this.checkProcesses(true); this.timers.push(setInterval(() => this.checkProcesses(false), 10000)); }
+    s.processGuard ? this.startProcessGuard() : this.stopProcessGuard();
   }
 
   // ---------- shared decision logic ----------
@@ -128,18 +129,12 @@ class Protection {
 
   // ---------- On-access file shield ----------
   startFileShield() {
-    if (this.watcher) return;
-    const dirs = system.realtimeLocations();
-    this.watcher = chokidar.watch(dirs, {
-      ignoreInitial: true, persistent: true, depth: 6, ignorePermissionErrors: true,
-      awaitWriteFinish: { stabilityThreshold: 700, pollInterval: 150 },
-      ignored: (p) => p.startsWith(this.quarantineDir) || /[\\/](node_modules|\.git)[\\/]/.test(p),
-    });
-    const handler = (p) => this.onFileActivity(p);
-    this.watcher.on('add', handler).on('change', handler).on('error', () => {});
+    if (this.stopShield) return;
+    const ignore = (p) => p.startsWith(this.quarantineDir) || /[\\/](node_modules|\.git)[\\/]/.test(p) || this.isExcluded(p);
+    this.stopShield = watchTree(system.realtimeLocations(), { onFile: (p) => this.onFileActivity(p), ignore });
   }
 
-  stopFileShield() { if (this.watcher) { this.watcher.close().catch(() => {}); this.watcher = null; } }
+  stopFileShield() { if (this.stopShield) { this.stopShield(); this.stopShield = null; } }
 
   async onFileActivity(p) {
     if (this.isExcluded(p)) return;
@@ -159,18 +154,16 @@ class Protection {
   // Triggers only on PROOF of encryption: files whose content no longer matches their type and
   // looks random, or several ransom notes. Bulk copies, syncs and photo imports do not qualify.
   startRansomShield() {
-    if (this.ransomWatcher) return;
+    if (this.stopRansom) return;
     const dirs = system.protectedFolders();
     if (!dirs.length) return;
     this.encrypted = [];
     this.notes = [];
     this.ransomCooldown = 0;
-    this.ransomWatcher = chokidar.watch(dirs, { ignoreInitial: true, depth: 8, ignorePermissionErrors: true, ignored: /[\\/](node_modules|\.git)[\\/]/ });
-    const push = (p) => this.onProtectedChange(p);
-    this.ransomWatcher.on('add', push).on('change', push).on('error', () => {});
+    this.stopRansom = watchTree(dirs, { onFile: (p) => this.onProtectedChange(p), ignore: (p) => /[\\/](node_modules|\.git)[\\/]/.test(p) });
   }
 
-  stopRansomShield() { if (this.ransomWatcher) { this.ransomWatcher.close().catch(() => {}); this.ransomWatcher = null; } }
+  stopRansomShield() { if (this.stopRansom) { this.stopRansom(); this.stopRansom = null; } }
 
   async encryptionEvidence(p) {
     const base = path.basename(p).toLowerCase();
@@ -193,7 +186,12 @@ class Protection {
 
   async onProtectedChange(p) {
     const now = Date.now();
-    if (now < this.ransomCooldown || this.isExcluded(p)) return;
+    if (this.isExcluded(p)) return;
+    // During an active incident, keep collecting every file the attack encrypts for remediation.
+    if (now < this.ransomCooldown) {
+      if (this.incident && await this.encryptionEvidence(p)) this.incident.add(p);
+      return;
+    }
     const base = path.basename(p);
     if (/(readme|decrypt|restore|how[_-]?to|recover|ransom)[^\\/]*\.(txt|html?|hta)$/i.test(base)) {
       try {
@@ -201,14 +199,18 @@ class Protection {
         if (/(files|data) (have been|are|were) (encrypted|locked)/i.test(txt) && /(bitcoin|\.onion|decrypt)/i.test(txt)) this.notes.push({ p, t: now });
       } catch (_) { /* ignore */ }
     } else if (await this.encryptionEvidence(p)) {
+      if (this.incident) { this.incident.add(p); return; } // check finished after the alert fired
       this.encrypted.push({ p, t: now });
+    } else if (this.vault && this.store.get('ransomwareRemediation')) {
+      this.vault.backup(p).catch(() => {});
     }
     this.encrypted = this.encrypted.filter((e) => now - e.t < 30000);
     this.notes = this.notes.filter((e) => now - e.t < 60000);
     const enc = new Set(this.encrypted.map((e) => e.p)).size;
     if (enc >= 8 || (this.notes.length >= 2 && enc >= 2) || this.notes.length >= 4) {
       this.ransomCooldown = now + 60000;
-      const info = { enc, notes: this.notes.length, sample: this.encrypted.slice(-5).map((e) => e.p) };
+      this.incident = new Set(this.encrypted.map((e) => e.p));
+      const info = { enc, notes: this.notes.length, sample: this.encrypted.slice(-5).map((e) => e.p), files: this.incident };
       this.encrypted = []; this.notes = [];
       await this.ransomwareAlert(info);
     }
@@ -241,6 +243,20 @@ class Protection {
     } else {
       this.onThreat({ ...evt, source: 'Ransomware Shield', action: 'detected' });
     }
+    // Ransomware remediation: put back the clean copies of every file that was encrypted.
+    // Several passes, because files encrypted after detection (before the process died) count too.
+    if (this.vault && this.store.get('ransomwareRemediation')) {
+      const restoredAll = new Set();
+      const pass = async (final) => {
+        const r = await this.vault.restoreEncrypted([...info.files], (f) => this.encryptionEvidence(f)).catch(() => null);
+        if (r) r.restored.forEach((f) => restoredAll.add(f));
+        if (final && restoredAll.size) this.onEvent({ level: 'success', title: `Ransomware remediation restored ${restoredAll.size} file(s)`, message: [...restoredAll].slice(0, 8).join('\n') });
+        if (final) this.incident = null;
+      };
+      setTimeout(() => pass(false), 4000);
+      setTimeout(() => pass(false), 15000);
+      setTimeout(() => pass(true), 45000);
+    }
   }
 
   // ---------- Startup guard ----------
@@ -268,34 +284,51 @@ class Protection {
   }
 
   // ---------- Process guard ----------
-  // Acts only on rule matches (conclusive malicious command lines / known malware binaries).
-  async checkProcesses(initial) {
-    let procs;
-    try { procs = await system.listProcesses(); } catch (_) { return; }
-    const alive = new Set();
-    for (const p of procs) {
-      alive.add(p.pid);
-      if (this.knownPids.has(p.pid)) continue;
-      this.knownPids.add(p.pid);
-      if (system.isCriticalProcess(p.name, p.pid) || (p.path && this.isExcluded(p.path))) continue;
-      const found = { threats: [], suspicious: [] };
-      try {
-        const c = await this.call({ type: 'cmd', cmd: p.cmd, label: `Process ${p.name} (PID ${p.pid})` });
-        found.threats.push(...c.threats.map((t) => ({ ...t, file: null, processPath: p.path })));
-        found.suspicious.push(...c.suspicious);
-      } catch (_) { /* ignore */ }
-      if (!found.threats.length && p.path && !initial && !this.recentlyScanned.has(p.path)) {
+  // Inspects every process the moment it starts. Acts only on rule matches (conclusive malicious
+  // command lines) or known-malware binaries; heuristic findings are logged, never acted on.
+  startProcessGuard() {
+    if (this.stopProcWatch) return;
+    this.stopProcWatch = system.watchProcesses((p) => this.inspectProcess(p).catch(() => {}));
+  }
+
+  stopProcessGuard() { if (this.stopProcWatch) { this.stopProcWatch(); this.stopProcWatch = null; } }
+
+  async inspectProcess(p) {
+    if (system.isCriticalProcess(p.name, p.pid) || (p.path && this.isExcluded(p.path))) return;
+    const found = { threats: [], suspicious: [] };
+    try {
+      const c = await this.call({ type: 'cmd', cmd: p.cmd, label: `Process ${p.name} (PID ${p.pid})` });
+      found.threats.push(...c.threats.map((t) => ({ ...t, file: null, processPath: p.path })));
+      found.suspicious.push(...c.suspicious);
+    } catch (_) { /* ignore */ }
+    if (!found.threats.length && p.path) {
+      const last = this.recentlyScanned.get(p.path);
+      if (!last || Date.now() - last > 10 * 60 * 1000) {
         this.recentlyScanned.set(p.path, Date.now());
         try { const r = await this.call({ type: 'file', path: p.path }); found.threats.push(...r.threats); } catch (_) { /* ignore */ }
       }
-      if (found.threats.length || found.suspicious.length) await this.handleDetections(found, 'Process Guard', { pid: p.pid, name: p.name });
     }
-    for (const pid of this.knownPids) if (!alive.has(pid)) this.knownPids.delete(pid);
+    if (found.threats.length || found.suspicious.length) await this.handleDetections(found, 'Process Guard', { pid: p.pid, name: p.name });
+  }
+
+  // ---------- AMSI (script content handed over by Windows before it runs) ----------
+  // Returns true to block. Only conclusive rule matches block; anything else is allowed.
+  async scanScript(content, appName) {
+    if (!this.store.get('amsiProtection')) return false;
+    let r;
+    try { r = await this.call({ type: 'content', data: content, appName }); } catch (_) { return false; }
+    if (!r || !r.threats.length) return false;
+    const key = `${appName}|${r.threats[0].name}|${r.sha256}`;
+    if (!this.recentlyScanned.has(key)) {
+      this.recentlyScanned.set(key, Date.now());
+      this.onThreat({ ...r.threats[0], path: `Script run by ${appName || 'unknown app'}`, file: null, source: 'Script Protection (AMSI)', action: 'blocked' });
+    }
+    return true;
   }
 
   dispose() {
     this.disposed = true;
-    this.stopFileShield(); this.stopRansomShield();
+    this.stopFileShield(); this.stopRansomShield(); this.stopProcessGuard();
     this.timers.forEach(clearInterval);
     this.worker.terminate();
   }

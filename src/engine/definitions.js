@@ -23,6 +23,10 @@ function load(bundledDir, userDir) {
   const version = readJSON(path.join(dir, 'version.json'), { version: 0, date: null });
   const sigs = readJSON(path.join(dir, 'signatures.json'), { hashes: {} });
   const ruleList = readJSON(path.join(dir, 'rules.json'), { rules: [] });
+  const allow = readJSON(path.join(dir, 'allowlist.json'), {});
+  const allowHashes = new Set(Object.keys(allow.hashes || {}).map((h) => h.toLowerCase()));
+  const disabled = new Set(allow.disabledRules || []);
+  const activeRules = (ruleList.rules || []).filter((r) => !disabled.has(r.name));
   const hashes = new Map(Object.entries(sigs.hashes || {}).map(([h, n]) => [h.toLowerCase(), n]));
 
   // Threat-intel feed (hash,family per line), shipped gzipped; the newest copy wins.
@@ -42,8 +46,10 @@ function load(bundledDir, userDir) {
     version: version.version,
     date: version.date,
     hashes,
-    compiledRules: rules.compile(ruleList.rules || []),
-    ruleCount: (ruleList.rules || []).length,
+    compiledRules: rules.compile(activeRules),
+    ruleCount: activeRules.length,
+    allowHashes,
+    allowHosts: allow.hosts || [],
     signatureCount: hashes.size,
     feedCount,
   };
@@ -76,12 +82,14 @@ async function update(bundledDir, userDir) {
     const remoteVer = JSON.parse((await get(`${REPO_RAW}/version.json`)).toString('utf8'));
     const current = readJSON(path.join(pickDir(bundledDir, userDir), 'version.json'), { version: 0 });
     if (remoteVer.version > current.version) {
-      const [r, s] = await Promise.all([get(`${REPO_RAW}/rules.json`), get(`${REPO_RAW}/signatures.json`)]);
+      const [r, s, a] = await Promise.all([get(`${REPO_RAW}/rules.json`), get(`${REPO_RAW}/signatures.json`), get(`${REPO_RAW}/allowlist.json`)]);
       const parsedRules = JSON.parse(r.toString('utf8'));
       JSON.parse(s.toString('utf8'));
+      JSON.parse(a.toString('utf8'));
       rules.compile(parsedRules.rules); // validate
       fs.writeFileSync(path.join(userDir, 'rules.json'), r);
       fs.writeFileSync(path.join(userDir, 'signatures.json'), s);
+      fs.writeFileSync(path.join(userDir, 'allowlist.json'), a);
       fs.writeFileSync(path.join(userDir, 'version.json'), JSON.stringify(remoteVer));
       result.rulesUpdated = true;
     }
@@ -99,6 +107,19 @@ async function update(bundledDir, userDir) {
       result.feedAdded = Math.max(0, lines - (local.count || 0));
     }
   } catch (e) { result.errors.push('Threat feed: ' + e.message); }
+
+  // 3) Web protection host list (built server-side from abuse.ch URLhaus by the Threat feed workflow).
+  try {
+    const meta = JSON.parse((await get(`${REPO_RAW}/web-meta.json`)).toString('utf8'));
+    const local = readJSON(path.join(userDir, 'web-meta.json'), { updated: null });
+    if (meta.updated && meta.updated !== local.updated) {
+      const gz = await get(`${REPO_RAW}/web-hosts.txt.gz`);
+      zlib.gunzipSync(gz);
+      fs.writeFileSync(path.join(userDir, 'web-hosts.txt.gz'), gz);
+      fs.writeFileSync(path.join(userDir, 'web-meta.json'), JSON.stringify(meta));
+      result.webUpdated = true;
+    }
+  } catch (e) { result.errors.push('Web feed: ' + e.message); }
 
   return result;
 }

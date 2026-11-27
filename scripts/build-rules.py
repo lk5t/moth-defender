@@ -14,6 +14,10 @@ def t(text, **kw): return {"text": text, **kw}
 def r(regex, **kw): return {"regex": regex, **kw}
 
 rules = [
+ {"name": "AMSI-Test-Sample (not malware)", "severity": "low", "category": "test", "targets": ["script"],
+  "description": "Microsoft's harmless AMSI test string, used to verify script protection",
+  "strings": {"a": t("AMSI Test Sample: 7e72c3ce-861b-4339-8740-0ac1484c1386"), "m": t("MOTH-DEFENDER-AMSI-SELFTEST-4f9c2e81")}, "condition": {"any": ["a", "m"]}},
+
  {"name": "Ransom.Generic.Note", "severity": "high", "category": "ransomware",
   "description": "Ransom note demanding payment for encrypted files",
   "targets": ["data", "script"], "maxSize": 32768,

@@ -34,22 +34,32 @@ The engine is built to **never act on legitimate software**:
 5. **Ransomware Shield needs proof.** It triggers only when files' contents no longer match their type *and* look encrypted (high entropy), or when real ransom notes appear. Bulk copies, cloud syncs and photo imports never trigger it. It also never blames a signed application.
 6. **Regression tests.** `npm test` must detect every malicious sample, flag **none** of the legitimate look-alikes, and find **zero** threats in a clean corpus. CI blocks a release if any of these fail.
 
-## Real-time protection
+## Protection
 
-- **File Shield**: scans files as they are written to Downloads, Desktop, Documents, Temp and the Startup folders.
-- **Process Guard**: checks every new process and its command line, which catches fileless attacks such as encoded PowerShell and LOLBins.
-- **Startup Guard**: watches the registry Run keys and the startup folders, and removes malicious autoruns.
-- **Ransomware Shield**: spots mass modification or encryption in your personal folders, then kills the process doing the most disk writes and quarantines it.
-- **Quarantine**: AES-256 encrypted vault with restore.
-- **Explorer menu**: right-click any file, folder or drive and choose **Scan with Moth Defender**. You can also drag and drop onto the window.
-- Scheduled scans, tray icon, desktop notifications, exceptions, and auto-start with Windows.
+Moth Defender installs a **protection service** that runs as SYSTEM, wrapped by WinSW and running `Moth Defender.exe --service`. It protects every user account on the PC, starts before anyone signs in, can stop malware running as administrator, and restarts automatically if it is killed. The window and tray icon are only a control panel. They talk to the service over a local channel that requires a secret token and verifies that the caller is Moth Defender's own executable.
+
+| Module | What it does |
+|---|---|
+| **Real-time protection** | Scans files the moment they finish writing, in every user's Downloads, Desktop, Documents, Temp and Startup folders. |
+| **Process Guard** | Gets an instant WMI notification for every new process and inspects its command line (decoding `-EncodedCommand`) and its executable. |
+| **Script Protection (AMSI)** | A native AMSI provider ([`native/amsi`](native/amsi)) receives PowerShell, VBScript/JScript and Office macro code **after de-obfuscation, before it runs**. It blocks only on conclusive rule matches. If the service doesn't answer, the script is allowed, so legitimate scripts are never broken. |
+| **Startup Guard** | Watches Run keys (machine-wide and every user's) and the startup folders, and removes malicious entries. |
+| **Ransomware Shield** | Detects encryption: files whose content no longer matches their type and has high entropy, or ransom notes. It then stops the process doing the writing, unless that process is signed. |
+| **Ransomware Remediation** | Keeps versioned backups of your documents in a vault only SYSTEM can access ("Safe Files"). After an attack, every encrypted file is restored automatically. |
+| **Web Protection** | Blocks known malware download sites through a managed section of the hosts file. The list comes from abuse.ch URLhaus, minus every domain in the Tranco top 100,000 sites. |
+| **Vulnerability Scan** | Finds outdated apps (with one-click `winget` updates), missing Windows updates, Windows 10 end of support, firewall or UAC turned off, SMBv1, Remote Desktop, and the Guest account. |
+| **Quarantine** | AES-256 encrypted vault, accessible only to SYSTEM and Administrators. |
+| **Explorer menu** | Right-click any file, folder or drive and choose **Scan with Moth Defender**. |
+
+**Self-protection:** the executable has Electron fuses applied (no run-as-node, `NODE_OPTIONS` or debugger), so malware can't use the SYSTEM-trusted binary to run its own code.
 
 ## Releases and auto-update
 
 Every push to `main` runs [`release.yml`](.github/workflows/release.yml), which:
-1. runs the engine self-test,
-2. builds the NSIS installer on Windows with version `MAJOR.MINOR.<run number>`,
-3. publishes a GitHub Release with the `.exe` and `latest.yml`.
+1. runs the engine tests on Linux (detections, legitimate look-alikes, clean corpus);
+2. runs a **Windows false-positive gate**: it scans System32, SysWOW64 and Program Files with real Authenticode checks, and any threat fails the build;
+3. runs a **Windows integration test** against the real service and AMSI provider: install, caller verification, real-time blocking, process blocking, AMSI blocking of a Moth-only test marker, a legitimate script still running, and uninstall;
+4. builds the per-machine NSIS installer (version `MAJOR.MINOR.<run number>`) and publishes a GitHub Release.
 
 Installed copies check for updates through `electron-updater` at startup and every 4 hours. Updates download in the background and install on restart.
 
@@ -59,7 +69,11 @@ Detection rule changes in `definitions/` do **not** need a new release. Bump `de
 
 1. **Keep the repository public.** The auto-updater and the definition updates read from public GitHub URLs.
 2. **Add the threat-feed key.** Create a free Auth-Key at <https://auth.abuse.ch/>, then add it as the repository secret `ABUSECH_AUTH_KEY` (Settings → Secrets and variables → Actions). The [`threat-feed.yml`](.github/workflows/threat-feed.yml) workflow then refreshes the hash feed every 6 hours.
-3. **Optional: code signing.** Without it, Windows SmartScreen warns on first install. Add `CSC_LINK` and `CSC_KEY_PASSWORD` secrets with a code-signing certificate, and electron-builder signs automatically.
+3. **Code signing (recommended).** Add your certificate as the repository secrets `CSC_LINK` (a base64-encoded `.pfx`, or a URL to it) and `CSC_KEY_PASSWORD`. The release workflow then signs the app, the installer and the AMSI DLL automatically. Without a certificate the build still works, but Windows SmartScreen warns on first install.
+
+### Fixing a false positive without a release
+
+Add the file's SHA-256 to `hashes` (or a rule name to `disabledRules`, or a domain to `hosts`) in [`definitions/allowlist.json`](definitions/allowlist.json), then bump `definitions/version.json`. Every installed copy picks up the change within 3 hours.
 
 ## Development
 
@@ -68,10 +82,11 @@ npm install
 npm start        # run the app
 npm test         # engine self-test + false-positive sweep
 npm run dist     # build the Windows installer locally (dist/)
+native/amsi/build.sh   # cross-compile the AMSI provider with MinGW (CI uses MSVC)
 ```
 
 ## Limitations
 
-Moth Defender runs in **user mode**. Bitdefender-class products also load a signed **kernel minifilter driver**, which lets them block a file *before* it opens (rather than scanning right after it is written), protect their own process from being killed, and watch every process's file I/O. Windows only loads kernel drivers that are signed with an EV certificate and attested by Microsoft, so building one is a separate project. See the roadmap.
+Moth Defender's service runs in **user mode**, as SYSTEM. Bitdefender-class products also load a signed **kernel minifilter driver**, which lets them block a file *before* it opens (rather than scanning right after it is written), protect their own process from being killed, and watch every process's file I/O. Windows only loads kernel drivers that are signed with an EV certificate and attested by Microsoft, so building one is a separate project. See the roadmap.
 
-**Roadmap:** kernel minifilter driver (pre-execution blocking and self-protection), AMSI provider integration, ML-based PE classifier, a cloud reputation lookup service, and web/URL protection.
+**Roadmap:** a kernel minifilter driver (to block files before they open, and protected-process self-defence), and an ML-based PE classifier (which would be report-only).

@@ -1,6 +1,6 @@
 name: Threat feed
 
-# Refreshes the malware hash feed every 6 hours. Installed apps pick it up automatically.
+# Refreshes the malware hash feed and the web-protection host list every 6 hours. Installed apps pick it up automatically.
 # Requires repository secret ABUSECH_AUTH_KEY (free at https://auth.abuse.ch/).
 on:
   schedule:
@@ -18,16 +18,21 @@ jobs:
         with: { ref: main }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - name: Build feed
+      - name: Build malware hash feed
         env:
           ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
         run: node scripts/update-feed.js
+      - name: Build web protection feed
+        env:
+          ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
+        run: node scripts/update-web-feed.js
       - name: Commit feed
         run: |
           if [ -n "$(git status --porcelain definitions/)" ]; then
             git config user.name "moth-defender-bot"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add definitions/feed.txt.gz definitions/feed-meta.json
+            git add definitions/feed.txt.gz definitions/feed-meta.json definitions/web-hosts.txt.gz definitions/web-meta.json 2>/dev/null || true
+            git add definitions/*.gz definitions/*-meta.json
             git commit -m "Update threat feed [skip ci]"
             git push
           fi

@@ -1,22 +1,24 @@
 name: Build & Release
 
-# Every push to main builds the Windows installer and publishes it as a new GitHub Release.
-# The installed app's auto-updater watches these releases (latest.yml) and updates itself.
+# Every push to main is tested and, if everything passes, built into a Windows installer and
+# published as a GitHub Release. Installed apps update themselves from these releases.
 on:
   push:
     branches: [main]
     paths-ignore: ['**.md', 'definitions/**']
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   test:
+    name: Engine tests (detections + false positives)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,8 +27,41 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  windows:
+    name: Windows false-positive gate + integration test
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+
+      - name: False-positive scan of Windows and installed software (must be 0)
+        run: node scripts/windows-fp-scan.js
+        env:
+          FP_SCAN_MINUTES: '35'
+
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build AMSI provider
+        shell: cmd
+        run: |
+          mkdir build\amsi
+          cl /nologo /O2 /EHsc /LD /std:c++17 native\amsi\MothAmsi.cpp /Fe:build\amsi\MothAmsi.dll /link /DEF:native\amsi\MothAmsi.def ws2_32.lib ole32.lib uuid.lib advapi32.lib
+
+      - name: Build app (unpacked)
+        run: |
+          node scripts/fetch-winsw.js
+          npx electron-builder --win dir --x64 --publish never
+
+      - name: Service + real-time + process guard + AMSI integration test
+        shell: powershell
+        run: ./scripts/windows-smoke.ps1
+
   release:
-    needs: test
+    name: Publish release
+    needs: [test, windows]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,10 +77,22 @@ jobs:
           npm version "$VERSION" --no-git-tag-version --allow-same-version
           echo "VERSION=$VERSION" >> $GITHUB_ENV
 
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build AMSI provider
+        shell: cmd
+        run: |
+          mkdir build\amsi
+          cl /nologo /O2 /EHsc /LD /std:c++17 native\amsi\MothAmsi.cpp /Fe:build\amsi\MothAmsi.dll /link /DEF:native\amsi\MothAmsi.def ws2_32.lib ole32.lib uuid.lib advapi32.lib
+
       - name: Build installer and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --x64 --publish always
+          # Optional code signing (see README). Unset secrets are simply skipped.
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          node scripts/fetch-winsw.js
+          npx electron-builder --win --x64 --publish always
 
       - name: Write release notes
         shell: bash

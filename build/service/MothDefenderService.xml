@@ -1,0 +1,16 @@
+<!-- WinSW configuration: runs the Moth Defender protection engine as a LocalSystem service. -->
+<service>
+  <id>MothDefender</id>
+  <name>Moth Defender Protection Service</name>
+  <description>Real-time protection, script scanning (AMSI), ransomware remediation and web protection for Moth Defender.</description>
+  <executable>%BASE%\Moth Defender.exe</executable>
+  <arguments>--service</arguments>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="5 sec"/>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>15 sec</stoptimeout>
+  <logpath>%ProgramData%\MothDefender\logs</logpath>
+  <log mode="roll-by-size"><sizeThreshold>2048</sizeThreshold><keepFiles>3</keepFiles></log>
+</service>

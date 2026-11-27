@@ -1,0 +1,6 @@
+{
+  "comment": "False-positive kill switch. Changes reach every installed app within 3 hours (bump version.json). hashes: SHA-256 -> reason (never detected, overrides every engine). disabledRules: rule names switched off everywhere. hosts: domains web protection must never block.",
+  "hashes": {},
+  "disabledRules": [],
+  "hosts": []
+}

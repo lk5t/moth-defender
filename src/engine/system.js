@@ -6,6 +6,17 @@ const path = require('path');
 const fs = require('fs');
 
 const isWin = process.platform === 'win32';
+// In service mode (running as SYSTEM) every user profile on the machine is protected.
+const serviceMode = () => process.env.MOTH_SERVICE === '1';
+function homes() {
+  if (!serviceMode() || !isWin) return [os.homedir()];
+  const root = path.join(process.env.SystemDrive || 'C:', '\\Users');
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !/^(Public|Default|Default User|All Users|defaultuser\d*|WDAGUtilityAccount)$/i.test(d.name))
+      .map((d) => path.join(root, d.name));
+  } catch (_) { return []; }
+}
 
 function run(cmd, args, timeout = 60000) {
   return new Promise((resolve) => {
@@ -54,10 +65,17 @@ function exeFromCommand(cmd) {
   return m ? m[1] : expanded.split(' ')[0];
 }
 
+async function userRunKeys() {
+  if (!serviceMode()) return [];
+  const out = await run('reg.exe', ['query', 'HKU'], 15000);
+  const sids = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^HKEY_USERS\\S-1-5-21-[\d-]+$/.test(l));
+  return sids.flatMap((k) => [`${k}\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`, `${k}\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce`]);
+}
+
 async function listAutoruns() {
   const items = [];
   if (isWin) {
-    for (const key of RUN_KEYS) {
+    for (const key of [...RUN_KEYS, ...(await userRunKeys())]) {
       const out = await run('reg.exe', ['query', key], 15000);
       for (const line of out.split(/\r?\n/)) {
         const m = line.match(/^\s{4}(.+?)\s{4}REG_(?:EXPAND_)?SZ\s{4}(.*)$/);
@@ -77,22 +95,21 @@ async function listAutoruns() {
 }
 
 function startupFolders() {
-  if (!isWin) return [path.join(os.homedir(), '.config', 'autostart')];
+  if (!isWin) return homes().map((h) => path.join(h, '.config', 'autostart'));
   return [
-    path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'),
+    ...homes().map((h) => path.join(h, 'AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup')),
     path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'),
   ];
 }
 
 function quickScanLocations() {
-  const home = os.homedir();
-  const list = [
-    path.join(home, 'Downloads'), path.join(home, 'Desktop'), os.tmpdir(), ...startupFolders(),
-  ];
+  const list = [os.tmpdir(), ...startupFolders()];
+  for (const home of homes()) {
+    list.push(path.join(home, 'Downloads'), path.join(home, 'Desktop'));
+    if (isWin) list.push(path.join(home, 'AppData\\Roaming'), path.join(home, 'AppData\\Local\\Temp'));
+  }
   if (isWin) {
-    const appdata = process.env.APPDATA, local = process.env.LOCALAPPDATA, pd = process.env.ProgramData;
-    if (appdata) list.push(path.join(appdata, 'Microsoft\\Windows\\Start Menu'), appdata);
-    if (local) list.push(path.join(local, 'Temp'));
+    const pd = process.env.ProgramData;
     if (pd) list.push(path.join(pd, 'Microsoft\\Windows\\Start Menu\\Programs'));
     list.push(path.join(process.env.windir || 'C:\\Windows', 'Tasks'));
     list.push(path.join(process.env.PUBLIC || 'C:\\Users\\Public'));
@@ -111,16 +128,60 @@ function fullScanLocations() {
 }
 
 function realtimeLocations() {
-  const home = os.homedir();
-  const list = [path.join(home, 'Downloads'), path.join(home, 'Desktop'), path.join(home, 'Documents'), ...startupFolders()];
-  if (isWin && process.env.LOCALAPPDATA) list.push(path.join(process.env.LOCALAPPDATA, 'Temp'));
+  const list = [...startupFolders()];
+  for (const home of homes()) {
+    list.push(path.join(home, 'Downloads'), path.join(home, 'Desktop'), path.join(home, 'Documents'));
+    if (isWin) list.push(path.join(home, 'AppData\\Local\\Temp'));
+  }
   if (!isWin) list.push(os.tmpdir());
+  if (isWin) list.push(process.env.PUBLIC || 'C:\\Users\\Public');
   return [...new Set(list)].filter((p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } });
 }
 
 function protectedFolders() {
-  const home = os.homedir();
-  return ['Documents', 'Pictures', 'Desktop', 'Videos', 'Music'].map((d) => path.join(home, d)).filter((p) => fs.existsSync(p));
+  return homes().flatMap((home) => ['Documents', 'Pictures', 'Desktop', 'Videos', 'Music'].map((d) => path.join(home, d))).filter((p) => fs.existsSync(p));
+}
+
+// Instant process-creation notifications. On Windows a long-lived PowerShell host subscribes to
+// WMI process-creation events (sub-second latency); elsewhere it falls back to fast polling.
+function watchProcesses(onProcess) {
+  const { spawn } = require('child_process');
+  let stopped = false;
+  let child = null;
+  let timer = null;
+  const start = () => {
+    if (stopped) return;
+    if (!isWin) {
+      let known = null;
+      timer = setInterval(async () => {
+        const procs = await listProcesses();
+        const now = new Set(procs.map((p) => p.pid));
+        if (known) for (const p of procs) if (!known.has(p.pid) && p.ppid !== process.pid) onProcess(p);
+        known = now;
+      }, 1500);
+      return;
+    }
+    const script = [
+      "$ErrorActionPreference='SilentlyContinue'",
+      "Register-CimIndicationEvent -Query \"SELECT * FROM __InstanceCreationEvent WITHIN 0.5 WHERE TargetInstance ISA 'Win32_Process'\" -SourceIdentifier mothproc | Out-Null",
+      'while ($true) { $e = Wait-Event -SourceIdentifier mothproc; $p = $e.SourceEventArgs.NewEvent.TargetInstance;',
+      '[Console]::Out.WriteLine((@{pid=$p.ProcessId;ppid=$p.ParentProcessId;name=$p.Name;path=$p.ExecutablePath;cmd=$p.CommandLine} | ConvertTo-Json -Compress)); [Console]::Out.Flush();',
+      'Remove-Event -EventIdentifier $e.EventIdentifier }',
+    ].join('\n');
+    child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true });
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        try { const p = JSON.parse(line); if (p.ppid !== process.pid) onProcess(p); } catch (_) { /* partial */ }
+      }
+    });
+    child.on('exit', () => { child = null; if (!stopped) setTimeout(start, 3000); });
+  };
+  start();
+  return () => { stopped = true; if (child) child.kill(); if (timer) clearInterval(timer); };
 }
 
 // Verify Authenticode signatures for a batch of files (Windows). Returns { path: {status, signer} }.
@@ -183,4 +244,4 @@ function securityProductDirs() {
     path.join(pd, 'Norton'), path.join(pd, 'Sophos'), path.join(pd, 'CrowdStrike')];
 }
 
-module.exports = { removeAutorun, canAutoRemove, isCriticalProcess, securityProductDirs, listProcesses, listAutoruns, quickScanLocations, fullScanLocations, realtimeLocations, protectedFolders, verifySignatures, killProcess, topWriters, startupFolders, isWin };
+module.exports = { homes, serviceMode, watchProcesses, removeAutorun, canAutoRemove, isCriticalProcess, securityProductDirs, listProcesses, listAutoruns, quickScanLocations, fullScanLocations, realtimeLocations, protectedFolders, verifySignatures, killProcess, topWriters, startupFolders, isWin };

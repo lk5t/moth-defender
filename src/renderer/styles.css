@@ -180,7 +180,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl .path { color: var(--muted); font-size: 12px; word-break: break-all; max-width: 420px; }
 .tbl .actions { display: flex; gap: 6px; justify-content: flex-end; }
 
-.pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 20px; font-size: 11.5px; font-weight: 650; background: #232a3d; color: var(--muted); text-transform: capitalize; white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 20px; font-size: 11.5px; font-weight: 650; background: #232a3d; color: var(--muted); white-space: nowrap; }
+.pill.cap { text-transform: capitalize; }
 .pill.critical, .pill.high { background: rgba(255, 75, 92, .14); color: #ff7d89; }
 .pill.medium { background: rgba(255, 176, 32, .14); color: #ffc75a; }
 .pill.low { background: rgba(90, 169, 255, .14); color: #8dc4ff; }
